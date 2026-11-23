@@ -11,7 +11,8 @@ import {
 import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
 import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
-import { useVoiceListener } from './hooks/useVoiceListener';
+import { LiveVoiceStage } from './components/LiveVoiceStage';
+import { useLiveStream } from './hooks/useLiveStream';
 import {
   buildContextPayload,
   createMessageId,
@@ -20,7 +21,6 @@ import {
   groupMessagesByDay,
   loadTheme,
   loadThread,
-  mergeTranscriptText,
   saveTheme,
   saveThread,
   searchMessages,
@@ -42,6 +42,8 @@ export default function App() {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [isHomeView, setIsHomeView] = useState(false);
   const [isLiveMode, setIsLiveMode] = useState(false);
+  const [liveSurface, setLiveSurface] = useState<'voice' | 'keyboard'>('voice');
+  const [lastLiveAssistantText, setLastLiveAssistantText] = useState('');
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -49,32 +51,52 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isNearBottomRef = useRef(true);
 
-  const handleCommitTranscript = useCallback((spoken: string) => {
-    setInputValue((prev) => mergeTranscriptText(prev, spoken));
+  const handleLiveTurnMessage = useCallback((role: 'user' | 'assistant', content: string) => {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    if (role === 'user') {
+      setLastLiveAssistantText('');
+    } else {
+      setLastLiveAssistantText(trimmed);
+    }
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: createMessageId(),
+        role,
+        content: trimmed,
+        createdAt: Date.now(),
+      },
+    ]);
   }, []);
 
   const {
+    liveState,
     micStatus,
     isListening,
-    isTranscribing,
     audioLevel,
     interimText,
-    startListening,
-    stopListening,
-    toggleListening,
-  } = useVoiceListener({ onCommitTranscript: handleCommitTranscript });
+    startSession: startLiveSession,
+    endSession: endLiveSession,
+    sendTextPrompt: sendLiveTextPrompt,
+  } = useLiveStream({ onTurnMessage: handleLiveTurnMessage });
 
   const handleEnterLive = useCallback(() => {
     setIsSearchOpen(false);
     setSearchQuery('');
+    setIsHomeView(true);
+    setLastLiveAssistantText('');
+    setLiveSurface('voice');
     setIsLiveMode(true);
-    void startListening();
-  }, [startListening]);
+    const { contextSummary } = buildContextPayload(messages);
+    void startLiveSession({ withMic: true, contextSummary });
+  }, [messages, startLiveSession]);
 
   const handleExitLive = useCallback(() => {
     setIsLiveMode(false);
-    void stopListening('idle');
-  }, [stopListening]);
+    setLiveSurface('voice');
+    endLiveSession('idle');
+  }, [endLiveSession]);
 
   useEffect(() => {
     saveThread(messages);
@@ -142,14 +164,24 @@ export default function App() {
 
   const dayGroups = useMemo(() => groupMessagesByDay(filteredMessages), [filteredMessages]);
 
-  const mascotState: 'idle' | 'typing' | 'thinking' = isStreaming
-    ? 'thinking'
-    : isComposerFocused || inputValue.length > 0
-      ? 'typing'
-      : 'idle';
+  const mascotState: 'idle' | 'typing' | 'thinking' =
+    isStreaming || liveState === 'thinking' || liveState === 'connecting'
+      ? 'thinking'
+      : isComposerFocused || inputValue.length > 0
+        ? 'typing'
+        : 'idle';
 
   const sendMessage = useCallback(
     async (overrideMessages?: ChatMessage[]) => {
+      if (!overrideMessages && isLiveMode && !attachment) {
+        const trimmed = inputValue.trim();
+        if (!trimmed) return;
+        setInputValue('');
+        const { contextSummary } = buildContextPayload(messages);
+        void sendLiveTextPrompt(trimmed, contextSummary);
+        return;
+      }
+
       let currentThread: ChatMessage[];
 
       if (overrideMessages) {
@@ -181,7 +213,7 @@ export default function App() {
 
       isNearBottomRef.current = true;
       setIsLiveMode(false);
-      void stopListening('idle');
+      endLiveSession('idle');
       setIsHomeView(false);
       setMessages([...currentThread, assistantPlaceholder]);
       setIsStreaming(true);
@@ -288,7 +320,7 @@ export default function App() {
         setIsStreaming(false);
       }
     },
-    [attachment, inputValue, messages, stopListening],
+    [attachment, endLiveSession, inputValue, isLiveMode, messages, sendLiveTextPrompt],
   );
 
   const handleStop = useCallback(() => {
@@ -319,27 +351,32 @@ export default function App() {
   }, []);
 
   const hasMessages = messages.length > 0;
-  const showEmptyState = !hasMessages || isHomeView;
+  const showEmptyState = !hasMessages || isHomeView || isLiveMode;
   const greeting = useMemo(() => getTimeAwareGreeting(), []);
 
   const handleReturnHome = useCallback(() => {
     setIsSearchOpen(false);
     setSearchQuery('');
     setIsLiveMode(false);
-    void stopListening('idle');
+    setLiveSurface('voice');
+    endLiveSession('idle');
     setIsHomeView(true);
-  }, [stopListening]);
+  }, [endLiveSession]);
 
   return (
-    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#fafafa] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
       {/* Subtle architectural monochrome surface sheen */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_75%_55%_at_50%_0%,rgba(0,0,0,0.035),transparent)] dark:bg-[radial-gradient(ellipse_75%_55%_at_50%_0%,rgba(255,255,255,0.045),transparent)]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_75%_55%_at_50%_0%,rgba(9,9,11,0.055),transparent)] dark:bg-[radial-gradient(ellipse_75%_55%_at_50%_0%,rgba(255,255,255,0.045),transparent)]"
       />
 
       {/* Ultra-minimal Header: smoothly clears brand & utility clutter in Live Focus */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 px-4 sm:gap-8 sm:px-7">
+      <header
+        className={`relative z-20 flex shrink-0 items-center justify-between gap-4 px-4 sm:gap-8 sm:px-7 ${
+          isLiveMode ? 'h-11 sm:h-14' : 'h-14'
+        }`}
+      >
         <button
           type="button"
           onClick={handleReturnHome}
@@ -376,7 +413,7 @@ export default function App() {
               aria-hidden={isLiveMode}
               tabIndex={isLiveMode ? -1 : 0}
               title="Search (⌘K)"
-              className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-500 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-900/[0.06] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10 ${
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-600 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10 ${
                 isLiveMode ? 'pointer-events-none scale-90 opacity-0' : 'scale-100 opacity-100'
               }`}
             >
@@ -395,7 +432,7 @@ export default function App() {
             aria-hidden={isLiveMode}
             tabIndex={isLiveMode ? -1 : 0}
             title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
-            className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-500 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-900/[0.06] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10 ${
+            className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-600 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10 ${
               isLiveMode ? 'pointer-events-none scale-90 opacity-0' : 'scale-100 opacity-100'
             }`}
           >
@@ -408,7 +445,7 @@ export default function App() {
               onClick={handleExitLive}
               aria-label="Exit live focus"
               title="Exit live focus (Esc)"
-              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-900/[0.06] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
             >
               <X className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </button>
@@ -420,7 +457,7 @@ export default function App() {
       {isSearchOpen && !isLiveMode && (
         <div className="relative z-20 mx-auto w-full max-w-[720px] px-4 pb-3">
           <div className="chrome-frame flex items-center gap-2.5 rounded-full px-4 py-2">
-            <Search className="h-4 w-4 shrink-0 text-zinc-400" strokeWidth={1.75} />
+            <Search className="h-4 w-4 shrink-0 text-zinc-600 dark:text-zinc-400" strokeWidth={1.75} />
             <label htmlFor="miruo-stream-search" className="sr-only">
               Search conversation
             </label>
@@ -431,10 +468,10 @@ export default function App() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Find anything you said..."
-              className="w-full bg-transparent text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
+              className="w-full bg-transparent text-sm text-zinc-950 placeholder:text-zinc-500 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
             />
             {searchQuery && (
-              <span className="font-mono-code shrink-0 text-xs text-zinc-400">
+              <span className="font-mono-code shrink-0 text-xs text-zinc-600 dark:text-zinc-400">
                 {filteredMessages.length}
               </span>
             )}
@@ -445,7 +482,7 @@ export default function App() {
                 setSearchQuery('');
               }}
               aria-label="Clear and close search"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-900/5 hover:text-zinc-950 dark:hover:bg-white/10 dark:hover:text-white"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -455,12 +492,21 @@ export default function App() {
 
       {/* Main Content Area: Calm Arrival / Live Focus OR Continuous Lifelong Stream */}
       {showEmptyState ? (
-        <main className="relative flex min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-8">
-          <div className="m-auto flex w-full max-w-[680px] flex-col items-center pb-4 sm:pb-8">
+        <main
+          className={`relative flex min-h-0 flex-1 px-4 sm:px-6 ${
+            isLiveMode ? 'overflow-hidden py-1 sm:py-3' : 'overflow-y-auto py-4 sm:py-8'
+          }`}
+        >
+          <div
+            className={`m-auto flex w-full max-w-[680px] flex-col items-center ${
+              isLiveMode ? 'pb-1 sm:pb-2' : 'pb-4 sm:pb-8'
+            }`}
+          >
             <MiruoPresence
               state={mascotState}
               liveMode={isLiveMode}
-              isListening={isListening}
+              compactLive={isLiveMode && liveSurface === 'keyboard'}
+              isListening={isListening || liveState === 'speaking'}
               audioLevel={audioLevel}
             />
 
@@ -482,29 +528,70 @@ export default function App() {
 
             <div
               className={`w-full transition-[margin] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-                isLiveMode ? 'mt-5 sm:mt-7' : 'mt-5 sm:mt-8'
+                isLiveMode
+                  ? liveSurface === 'keyboard'
+                    ? 'mt-1.5 sm:mt-3'
+                    : 'mt-2 sm:mt-4'
+                  : 'mt-5 sm:mt-8'
               }`}
             >
-              <StreamComposer
-                centered
-                value={inputValue}
-                onChange={setInputValue}
-                onSubmit={() => sendMessage()}
-                onStop={handleStop}
-                isStreaming={isStreaming}
-                attachment={attachment}
-                onAttach={setAttachment}
-                onFocusStateChange={setIsComposerFocused}
-                showLiveTrigger={showEmptyState}
-                isLiveMode={isLiveMode}
-                onEnterLive={handleEnterLive}
-                onToggleMic={toggleListening}
-                isListening={isListening}
-                isTranscribing={isTranscribing}
-                audioLevel={audioLevel}
-                micStatus={micStatus}
-                interimText={interimText}
-              />
+              {isLiveMode ? (
+                <div className="flex w-full flex-col items-center">
+                  <LiveVoiceStage
+                    liveState={liveState}
+                    isListening={isListening}
+                    micStatus={micStatus}
+                    audioLevel={audioLevel}
+                    interimText={interimText}
+                    lastAssistantText={lastLiveAssistantText}
+                    compact={liveSurface === 'keyboard'}
+                    onShowKeyboard={() => setLiveSurface('keyboard')}
+                    onStopLive={handleExitLive}
+                  />
+                  {liveSurface === 'keyboard' && (
+                    <div className="mt-2 w-full sm:mt-3">
+                      <StreamComposer
+                        centered
+                        value={inputValue}
+                        onChange={setInputValue}
+                        onSubmit={() => sendMessage()}
+                        onStop={handleStop}
+                        isStreaming={isStreaming}
+                        attachment={attachment}
+                        onAttach={setAttachment}
+                        onFocusStateChange={setIsComposerFocused}
+                        showLiveTrigger={false}
+                        isLiveMode
+                        onEnterLive={handleEnterLive}
+                        onReturnToLiveVoice={() => setLiveSurface('voice')}
+                        isListening={isListening}
+                        isTranscribing={false}
+                        micStatus={micStatus}
+                        interimText={interimText}
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <StreamComposer
+                  centered
+                  value={inputValue}
+                  onChange={setInputValue}
+                  onSubmit={() => sendMessage()}
+                  onStop={handleStop}
+                  isStreaming={isStreaming}
+                  attachment={attachment}
+                  onAttach={setAttachment}
+                  onFocusStateChange={setIsComposerFocused}
+                  showLiveTrigger={showEmptyState}
+                  isLiveMode={false}
+                  onEnterLive={handleEnterLive}
+                  isListening={isListening}
+                  isTranscribing={false}
+                  micStatus={micStatus}
+                  interimText={interimText}
+                />
+              )}
             </div>
 
             {hasMessages && (
@@ -521,7 +608,7 @@ export default function App() {
                     type="button"
                     onClick={() => setIsHomeView(false)}
                     tabIndex={isLiveMode ? -1 : 0}
-                    className="inline-flex min-h-[36px] items-center px-3 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:text-white"
+                    className="inline-flex min-h-[36px] items-center px-3 text-xs font-medium text-zinc-600 transition-colors hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:text-white"
                   >
                     Return to conversation
                   </button>
@@ -539,7 +626,7 @@ export default function App() {
           >
             <div className="mx-auto w-full max-w-[720px] space-y-6 sm:space-y-8">
               {dayGroups.length === 0 ? (
-                <div className="py-24 text-center text-sm text-zinc-500 dark:text-zinc-400">
+                <div className="py-24 text-center text-sm text-zinc-600 dark:text-zinc-400">
                   Nothing matching "{searchQuery}"
                 </div>
               ) : (
@@ -547,11 +634,11 @@ export default function App() {
                   <section key={group.dayKey} aria-label={group.label} className="space-y-5 sm:space-y-6">
                     {/* Subtle Unboxed Temporal Divider */}
                     <div className="flex items-center gap-4">
-                      <div className="h-px flex-1 bg-zinc-900/[0.08] dark:bg-white/[0.08]" />
-                      <span className="font-mono-code text-[11px] font-medium tracking-wider text-zinc-500 dark:text-zinc-400">
+                      <div className="h-px flex-1 bg-zinc-950/[0.12] dark:bg-white/[0.08]" />
+                      <span className="font-mono-code text-[11px] font-medium tracking-wider text-zinc-600 dark:text-zinc-400">
                         {group.label}
                       </span>
-                      <div className="h-px flex-1 bg-zinc-900/[0.08] dark:bg-white/[0.08]" />
+                      <div className="h-px flex-1 bg-zinc-950/[0.12] dark:bg-white/[0.08]" />
                     </div>
 
                     <div className="space-y-5 sm:space-y-6">
@@ -580,7 +667,7 @@ export default function App() {
                                   </p>
                                 )}
                               </div>
-                              <span className="font-mono-code pr-1 text-[11px] text-zinc-500 dark:text-zinc-500">
+                              <span className="font-mono-code pr-1 text-[11px] text-zinc-600 dark:text-zinc-500">
                                 {formatMessageTime(msg.createdAt)}
                               </span>
                             </article>
@@ -598,12 +685,12 @@ export default function App() {
 
                             <div className="min-w-0 flex-1 space-y-1.5">
                               {msg.isError ? (
-                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-900/12 bg-zinc-900/[0.03] px-4 py-3 text-sm text-zinc-700 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-300">
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-950/15 bg-zinc-950/[0.05] px-4 py-3 text-sm text-zinc-800 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-300">
                                   <span>{msg.content}</span>
                                   <button
                                     type="button"
                                     onClick={() => handleRetry(msg.id)}
-                                    className="inline-flex items-center gap-1.5 rounded-full border border-zinc-900/15 px-3 py-1.5 text-xs font-medium text-zinc-950 transition-colors hover:bg-zinc-900/5 dark:border-white/15 dark:text-white dark:hover:bg-white/10"
+                                    className="inline-flex items-center gap-1.5 rounded-full border border-zinc-950/20 px-3 py-1.5 text-xs font-medium text-zinc-950 transition-colors hover:bg-zinc-950/5 dark:border-white/15 dark:text-white dark:hover:bg-white/10"
                                   >
                                     <RotateCcw className="h-3.5 w-3.5" />
                                     <span>Retry</span>
@@ -616,15 +703,15 @@ export default function App() {
                                   aria-label="Miruo is thinking"
                                   className="flex h-7 items-center"
                                 >
-                                  <div className="relative h-[2px] w-16 overflow-hidden rounded-full bg-zinc-900/10 dark:bg-white/10">
-                                    <div className="animate-miruo-shimmer h-full w-8 rounded-full bg-gradient-to-r from-transparent via-zinc-900/70 to-transparent dark:via-white/80" />
+                                  <div className="relative h-[2px] w-16 overflow-hidden rounded-full bg-zinc-950/15 dark:bg-white/10">
+                                    <div className="animate-miruo-shimmer h-full w-8 rounded-full bg-gradient-to-r from-transparent via-zinc-900/75 to-transparent dark:via-white/80" />
                                   </div>
                                 </div>
                               )}
 
                               {msg.content && !msg.isError && !isLastAssistant && (
                                 <div className="flex items-center gap-3 pt-0.5">
-                                  <span className="font-mono-code text-[11px] text-zinc-500 dark:text-zinc-500">
+                                  <span className="font-mono-code text-[11px] text-zinc-600 dark:text-zinc-500">
                                     {formatMessageTime(msg.createdAt)}
                                   </span>
                                   <button
@@ -633,7 +720,7 @@ export default function App() {
                                     aria-label={
                                       copiedId === msg.id ? 'Copied message' : 'Copy message'
                                     }
-                                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 opacity-75 transition-opacity sm:h-7 sm:w-7 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-900/5 hover:text-zinc-900 dark:text-zinc-500 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-zinc-500 opacity-75 transition-opacity sm:h-7 sm:w-7 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-950/5 hover:text-zinc-950 dark:text-zinc-500 dark:hover:bg-white/10 dark:hover:text-zinc-100"
                                   >
                                     {copiedId === msg.id ? (
                                       <Check className="h-3.5 w-3.5" />
@@ -657,7 +744,7 @@ export default function App() {
           </main>
 
           {/* Bottom Floating Single-Input Dock */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#fafafa] via-[#fafafa]/90 to-transparent px-3.5 pt-5 pb-3.5 dark:from-[#060607] dark:via-[#060607]/90 sm:px-4 sm:pt-8 sm:pb-5">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#dfe2e6] via-[#dfe2e6]/92 to-transparent px-3.5 pt-5 pb-3.5 dark:from-[#060607] dark:via-[#060607]/90 sm:px-4 sm:pt-8 sm:pb-5">
             {showScrollBottom && (
               <div className="pointer-events-auto mb-3 flex justify-center">
                 <button

@@ -18,8 +18,8 @@
   body {
     margin: 0;
     min-height: 100dvh;
-    background-color: #fafafa;
-    color: #09090b;
+    background-color: #dfe2e6;
+    color: #111114;
     transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
       color 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -43,11 +43,11 @@
 /* Monochrome Chromium Surfaces & Hairline Rings */
 .chrome-frame {
   position: relative;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(244, 244, 246, 0.92) 100%);
+  background: linear-gradient(180deg, rgba(244, 245, 247, 0.92) 0%, rgba(231, 234, 238, 0.96) 100%);
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.9) inset,
-    0 12px 32px -12px rgba(0, 0, 0, 0.10),
-    0 0 0 1px rgba(9, 9, 11, 0.08);
+    0 1px 0 rgba(255, 255, 255, 0.72) inset,
+    0 12px 32px -12px rgba(9, 9, 11, 0.14),
+    0 0 0 1px rgba(9, 9, 11, 0.13);
 }
 
 html.dark .chrome-frame {
@@ -60,9 +60,9 @@ html.dark .chrome-frame {
 
 .chrome-frame:focus-within {
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, 1) inset,
-    0 16px 36px -12px rgba(0, 0, 0, 0.14),
-    0 0 0 1px rgba(9, 9, 11, 0.28);
+    0 1px 0 rgba(255, 255, 255, 0.82) inset,
+    0 16px 36px -12px rgba(9, 9, 11, 0.18),
+    0 0 0 1px rgba(9, 9, 11, 0.32);
 }
 
 html.dark .chrome-frame:focus-within {
@@ -74,11 +74,11 @@ html.dark .chrome-frame:focus-within {
 
 .chrome-frame-live {
   position: relative;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.99) 0%, rgba(242, 242, 245, 0.96) 100%);
+  background: linear-gradient(180deg, rgba(246, 247, 249, 0.95) 0%, rgba(233, 236, 240, 0.98) 100%);
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, 1) inset,
-    0 24px 56px -16px rgba(0, 0, 0, 0.16),
-    0 0 0 1px rgba(9, 9, 11, 0.14);
+    0 1px 0 rgba(255, 255, 255, 0.78) inset,
+    0 24px 56px -16px rgba(9, 9, 11, 0.18),
+    0 0 0 1px rgba(9, 9, 11, 0.18);
 }
 
 html.dark .chrome-frame-live {
@@ -91,9 +91,9 @@ html.dark .chrome-frame-live {
 
 .chrome-frame-live:focus-within {
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, 1) inset,
-    0 28px 64px -16px rgba(0, 0, 0, 0.2),
-    0 0 0 1.5px rgba(9, 9, 11, 0.34);
+    0 1px 0 rgba(255, 255, 255, 0.88) inset,
+    0 28px 64px -16px rgba(9, 9, 11, 0.22),
+    0 0 0 1.5px rgba(9, 9, 11, 0.36);
 }
 
 html.dark .chrome-frame-live:focus-within {

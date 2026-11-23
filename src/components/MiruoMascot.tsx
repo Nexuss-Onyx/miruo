@@ -125,7 +125,7 @@ export function MiruoMark({
   return (
     <span
       style={{ width: size, height: size }}
-      className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full ring-1 ring-zinc-900/15 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.22)] dark:ring-white/20 dark:shadow-[0_2px_10px_-2px_rgba(0,0,0,0.8)] ${className}`}
+      className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full ring-1 ring-zinc-950/22 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.28)] dark:ring-white/20 dark:shadow-[0_2px_10px_-2px_rgba(0,0,0,0.8)] ${className}`}
     >
       <SculptedMiruoBust size={size} withBackdrop />
     </span>
@@ -140,11 +140,13 @@ export function MiruoMark({
 export function MiruoPresence({
   state = 'idle',
   liveMode = false,
+  compactLive = false,
   isListening = false,
   audioLevel = 0,
 }: {
   state?: 'idle' | 'typing' | 'thinking';
   liveMode?: boolean;
+  compactLive?: boolean;
   isListening?: boolean;
   audioLevel?: number;
 }) {
@@ -160,7 +162,9 @@ export function MiruoPresence({
   const haloOpacity = liveMode ? (isListening ? 0.45 + clampedLevel * 0.55 : 0.28) : state === 'thinking' ? 0.9 : 0;
 
   const sizeClasses = liveMode
-    ? 'w-[min(64vw,clamp(11.5rem,40dvh,17.5rem))] mb-1'
+    ? compactLive
+      ? 'w-[min(48vw,clamp(4.25rem,21dvh,13rem))] mb-0'
+      : 'w-[min(58vw,clamp(5rem,25.5dvh,15.5rem))] mb-0.5'
     : 'w-[min(44vw,clamp(7.5rem,24dvh,12rem))] mb-0';
 
   return (
@@ -176,7 +180,7 @@ export function MiruoPresence({
           opacity: haloOpacity,
           transform: `scale(${haloScale})`,
         }}
-        className="pointer-events-none absolute -bottom-2 h-9 w-40 rounded-full bg-zinc-900/14 blur-xl transition-[opacity,transform] duration-200 dark:bg-white/18"
+        className="pointer-events-none absolute -bottom-2 h-9 w-40 rounded-full bg-zinc-950/24 blur-xl transition-[opacity,transform] duration-200 dark:bg-white/18"
       />
 
       {/* Light Chromium Canvas: pure #ffffff background multiplies cleanly into #fafafa without transform isolation */}
@@ -203,7 +207,7 @@ export function MiruoPresence({
                 alt="MIRUO mascot"
                 referrerPolicy="no-referrer"
                 onError={() => setLightFailed(true)}
-                className="h-full w-full select-none object-contain mix-blend-multiply brightness-[1.01] contrast-[1.06] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
+                className="h-full w-full select-none object-contain mix-blend-multiply brightness-[1.03] contrast-[1.12] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
               />
               {/* Resting light-mode blinking eyelids tucked beneath straight brow */}
               <div aria-hidden="true" className="pointer-events-none absolute inset-0">
@@ -248,7 +252,7 @@ export function MiruoPresence({
                 alt="MIRUO mascot listening attentively"
                 referrerPolicy="no-referrer"
                 onError={() => setListenLightFailed(true)}
-                className="h-full w-full select-none object-contain mix-blend-multiply brightness-[1.01] contrast-[1.05] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
+                className="h-full w-full select-none object-contain mix-blend-multiply brightness-[1.03] contrast-[1.12] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
               />
               <div aria-hidden="true" className="pointer-events-none absolute inset-0">
                 <span
