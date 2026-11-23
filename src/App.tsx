@@ -1,0 +1,691 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  Check,
+  Contrast,
+  Copy,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
+import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
+import { MessageContent } from './components/MessageContent';
+import { StreamComposer } from './components/StreamComposer';
+import { useVoiceListener } from './hooks/useVoiceListener';
+import {
+  buildContextPayload,
+  createMessageId,
+  formatMessageTime,
+  getTimeAwareGreeting,
+  groupMessagesByDay,
+  loadTheme,
+  loadThread,
+  mergeTranscriptText,
+  saveTheme,
+  saveThread,
+  searchMessages,
+  type ChatMessage,
+  type MessageAttachment,
+  type ThemePolarity,
+} from './utils/thread';
+
+export default function App() {
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadThread());
+  const [theme, setTheme] = useState<ThemePolarity>(() => loadTheme());
+  const [inputValue, setInputValue] = useState('');
+  const [attachment, setAttachment] = useState<MessageAttachment | null>(null);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [isComposerFocused, setIsComposerFocused] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [isHomeView, setIsHomeView] = useState(false);
+  const [isLiveMode, setIsLiveMode] = useState(false);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const bottomAnchorRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const isNearBottomRef = useRef(true);
+
+  const handleCommitTranscript = useCallback((spoken: string) => {
+    setInputValue((prev) => mergeTranscriptText(prev, spoken));
+  }, []);
+
+  const {
+    micStatus,
+    isListening,
+    isTranscribing,
+    audioLevel,
+    interimText,
+    startListening,
+    stopListening,
+    toggleListening,
+  } = useVoiceListener({ onCommitTranscript: handleCommitTranscript });
+
+  const handleEnterLive = useCallback(() => {
+    setIsSearchOpen(false);
+    setSearchQuery('');
+    setIsLiveMode(true);
+    void startListening();
+  }, [startListening]);
+
+  const handleExitLive = useCallback(() => {
+    setIsLiveMode(false);
+    void stopListening('idle');
+  }, [stopListening]);
+
+  useEffect(() => {
+    saveThread(messages);
+  }, [messages]);
+
+  useEffect(() => {
+    saveTheme(theme);
+  }, [theme]);
+
+  // Global Cmd/Ctrl+K shortcut & Escape exit from Live Focus or Search
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (isLiveMode) return;
+        e.preventDefault();
+        setIsSearchOpen((prev) => {
+          const next = !prev;
+          if (!next) {
+            setSearchQuery('');
+          }
+          return next;
+        });
+      } else if (e.key === 'Escape') {
+        if (isLiveMode) {
+          handleExitLive();
+        } else if (isSearchOpen) {
+          setIsSearchOpen(false);
+          setSearchQuery('');
+        }
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [handleExitLive, isLiveMode, isSearchOpen]);
+
+  useEffect(() => {
+    if (isSearchOpen) {
+      searchInputRef.current?.focus();
+    }
+  }, [isSearchOpen]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    bottomAnchorRef.current?.scrollIntoView({ behavior, block: 'end' });
+  }, []);
+
+  const handleStreamScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollBottom(!nearBottom && el.scrollHeight > el.clientHeight + 160);
+  }, []);
+
+  useEffect(() => {
+    if (isNearBottomRef.current) {
+      scrollToBottom(isStreaming ? 'auto' : 'smooth');
+    }
+  }, [messages, isStreaming, scrollToBottom]);
+
+  const filteredMessages = useMemo(
+    () => (isSearchOpen && searchQuery.trim() ? searchMessages(messages, searchQuery) : messages),
+    [messages, isSearchOpen, searchQuery],
+  );
+
+  const dayGroups = useMemo(() => groupMessagesByDay(filteredMessages), [filteredMessages]);
+
+  const mascotState: 'idle' | 'typing' | 'thinking' = isStreaming
+    ? 'thinking'
+    : isComposerFocused || inputValue.length > 0
+      ? 'typing'
+      : 'idle';
+
+  const sendMessage = useCallback(
+    async (overrideMessages?: ChatMessage[]) => {
+      let currentThread: ChatMessage[];
+
+      if (overrideMessages) {
+        currentThread = overrideMessages;
+      } else {
+        const trimmed = inputValue.trim();
+        if (!trimmed && !attachment) return;
+
+        const userMsg: ChatMessage = {
+          id: createMessageId(),
+          role: 'user',
+          content: trimmed,
+          createdAt: Date.now(),
+          ...(attachment ? { attachment } : {}),
+        };
+
+        currentThread = [...messages, userMsg];
+        setInputValue('');
+        setAttachment(null);
+      }
+
+      const assistantId = createMessageId();
+      const assistantPlaceholder: ChatMessage = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+      };
+
+      isNearBottomRef.current = true;
+      setIsLiveMode(false);
+      void stopListening('idle');
+      setIsHomeView(false);
+      setMessages([...currentThread, assistantPlaceholder]);
+      setIsStreaming(true);
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      try {
+        const payload = buildContextPayload(currentThread);
+        const response = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          let errText = 'Unable to reach Miruo right now.';
+          try {
+            const errJson = (await response.json()) as { error?: string };
+            if (errJson.error) errText = errJson.error;
+          } catch {
+            // Keep default message
+          }
+          throw new Error(errText);
+        }
+
+        if (!response.body) {
+          throw new Error('Empty response stream.');
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accumulated = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split('\n\n');
+          buffer = events.pop() ?? '';
+
+          for (const eventChunk of events) {
+            const line = eventChunk
+              .split('\n')
+              .find((l) => l.startsWith('data: '));
+            if (!line) continue;
+
+            const jsonStr = line.slice(6).trim();
+            if (!jsonStr) continue;
+
+            const parsed = JSON.parse(jsonStr) as {
+              text?: string;
+              done?: boolean;
+              error?: string;
+            };
+
+            if (parsed.error) {
+              throw new Error(parsed.error);
+            }
+            if (parsed.text) {
+              accumulated += parsed.text;
+              const snapshot = accumulated;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, content: snapshot } : m)),
+              );
+            }
+          }
+        }
+
+        if (!accumulated.trim()) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: 'No response was returned. Try sending again.',
+                    isError: true,
+                  }
+                : m,
+            ),
+          );
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          setMessages((prev) =>
+            prev.filter((m) => !(m.id === assistantId && !m.content.trim())),
+          );
+        } else {
+          const message =
+            err instanceof Error ? err.message : 'Unable to reach Miruo right now.';
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, content: message, isError: true }
+                : m,
+            ),
+          );
+        }
+      } finally {
+        abortControllerRef.current = null;
+        setIsStreaming(false);
+      }
+    },
+    [attachment, inputValue, messages, stopListening],
+  );
+
+  const handleStop = useCallback(() => {
+    abortControllerRef.current?.abort();
+  }, []);
+
+  const handleRetry = useCallback(
+    (errorMsgId: string) => {
+      if (isStreaming) return;
+      const cleaned = messages.filter((m) => m.id !== errorMsgId);
+      sendMessage(cleaned);
+    },
+    [isStreaming, messages, sendMessage],
+  );
+
+  const handleCopyMessage = useCallback(async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+    } catch {
+      // Clipboard unavailable
+    }
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const hasMessages = messages.length > 0;
+  const showEmptyState = !hasMessages || isHomeView;
+  const greeting = useMemo(() => getTimeAwareGreeting(), []);
+
+  const handleReturnHome = useCallback(() => {
+    setIsSearchOpen(false);
+    setSearchQuery('');
+    setIsLiveMode(false);
+    void stopListening('idle');
+    setIsHomeView(true);
+  }, [stopListening]);
+
+  return (
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#fafafa] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
+      {/* Subtle architectural monochrome surface sheen */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_75%_55%_at_50%_0%,rgba(0,0,0,0.035),transparent)] dark:bg-[radial-gradient(ellipse_75%_55%_at_50%_0%,rgba(255,255,255,0.045),transparent)]"
+      />
+
+      {/* Ultra-minimal Header: smoothly clears brand & utility clutter in Live Focus */}
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-4 px-4 sm:gap-8 sm:px-7">
+        <button
+          type="button"
+          onClick={handleReturnHome}
+          aria-label="MIRUO — Return to home"
+          aria-hidden={isLiveMode}
+          tabIndex={isLiveMode ? -1 : 0}
+          title="Home"
+          className={`flex shrink-0 cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-full py-1 pr-2 text-left transition-[opacity,transform] duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
+            isLiveMode
+              ? 'pointer-events-none -translate-y-2 opacity-0'
+              : 'translate-y-0 opacity-100 hover:opacity-80'
+          }`}
+        >
+          <MiruoMark size={32} state={mascotState} />
+          <span className="font-display text-[15px] font-semibold tracking-[0.14em] text-zinc-950 dark:text-white">
+            MIRUO
+          </span>
+        </button>
+
+        <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {hasMessages && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsHomeView(false);
+                setIsSearchOpen((prev) => {
+                  const next = !prev;
+                  if (!next) setSearchQuery('');
+                  return next;
+                });
+              }}
+              aria-label={isSearchOpen ? 'Close search' : 'Search conversation'}
+              aria-expanded={isSearchOpen}
+              aria-hidden={isLiveMode}
+              tabIndex={isLiveMode ? -1 : 0}
+              title="Search (⌘K)"
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-500 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-900/[0.06] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10 ${
+                isLiveMode ? 'pointer-events-none scale-90 opacity-0' : 'scale-100 opacity-100'
+              }`}
+            >
+              <Search className="h-[17px] w-[17px]" strokeWidth={1.75} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={
+              theme === 'dark'
+                ? 'Switch to light chromium theme'
+                : 'Switch to dark chromium theme'
+            }
+            aria-hidden={isLiveMode}
+            tabIndex={isLiveMode ? -1 : 0}
+            title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+            className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-500 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-900/[0.06] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10 ${
+              isLiveMode ? 'pointer-events-none scale-90 opacity-0' : 'scale-100 opacity-100'
+            }`}
+          >
+            <Contrast className="h-[17px] w-[17px]" strokeWidth={1.75} />
+          </button>
+
+          {isLiveMode && (
+            <button
+              type="button"
+              onClick={handleExitLive}
+              aria-label="Exit live focus"
+              title="Exit live focus (Esc)"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-900/[0.06] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
+            >
+              <X className="h-[18px] w-[18px]" strokeWidth={1.75} />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Quiet Inline Stream Search */}
+      {isSearchOpen && !isLiveMode && (
+        <div className="relative z-20 mx-auto w-full max-w-[720px] px-4 pb-3">
+          <div className="chrome-frame flex items-center gap-2.5 rounded-full px-4 py-2">
+            <Search className="h-4 w-4 shrink-0 text-zinc-400" strokeWidth={1.75} />
+            <label htmlFor="miruo-stream-search" className="sr-only">
+              Search conversation
+            </label>
+            <input
+              id="miruo-stream-search"
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Find anything you said..."
+              className="w-full bg-transparent text-sm text-zinc-950 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
+            />
+            {searchQuery && (
+              <span className="font-mono-code shrink-0 text-xs text-zinc-400">
+                {filteredMessages.length}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setIsSearchOpen(false);
+                setSearchQuery('');
+              }}
+              aria-label="Clear and close search"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-900/5 hover:text-zinc-950 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area: Calm Arrival / Live Focus OR Continuous Lifelong Stream */}
+      {showEmptyState ? (
+        <main className="relative flex min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-8">
+          <div className="m-auto flex w-full max-w-[680px] flex-col items-center pb-4 sm:pb-8">
+            <MiruoPresence
+              state={mascotState}
+              liveMode={isLiveMode}
+              isListening={isListening}
+              audioLevel={audioLevel}
+            />
+
+            {/* Greeting smoothly clears and collapses away when entering Live Focus */}
+            <div
+              aria-hidden={isLiveMode}
+              className={`grid w-full transition-[grid-template-rows,opacity,transform,margin] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                isLiveMode
+                  ? 'pointer-events-none mt-0 grid-rows-[0fr] -translate-y-2 opacity-0'
+                  : 'mt-4 grid-rows-[1fr] translate-y-0 opacity-100 sm:mt-6'
+              }`}
+            >
+              <div className="overflow-hidden">
+                <h1 className="font-display mx-auto max-w-md text-balance text-center text-[21px] leading-[1.25] font-medium tracking-[-0.02em] text-zinc-950 sm:text-[28px] dark:text-white">
+                  {greeting}
+                </h1>
+              </div>
+            </div>
+
+            <div
+              className={`w-full transition-[margin] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                isLiveMode ? 'mt-5 sm:mt-7' : 'mt-5 sm:mt-8'
+              }`}
+            >
+              <StreamComposer
+                centered
+                value={inputValue}
+                onChange={setInputValue}
+                onSubmit={() => sendMessage()}
+                onStop={handleStop}
+                isStreaming={isStreaming}
+                attachment={attachment}
+                onAttach={setAttachment}
+                onFocusStateChange={setIsComposerFocused}
+                showLiveTrigger={showEmptyState}
+                isLiveMode={isLiveMode}
+                onEnterLive={handleEnterLive}
+                onToggleMic={toggleListening}
+                isListening={isListening}
+                isTranscribing={isTranscribing}
+                audioLevel={audioLevel}
+                micStatus={micStatus}
+                interimText={interimText}
+              />
+            </div>
+
+            {hasMessages && (
+              <div
+                aria-hidden={isLiveMode}
+                className={`grid transition-[grid-template-rows,opacity,transform,margin] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                  isLiveMode
+                    ? 'pointer-events-none mt-0 grid-rows-[0fr] translate-y-2 opacity-0'
+                    : 'mt-4 grid-rows-[1fr] translate-y-0 opacity-100 sm:mt-5'
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setIsHomeView(false)}
+                    tabIndex={isLiveMode ? -1 : 0}
+                    className="inline-flex min-h-[36px] items-center px-3 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:text-zinc-400 dark:hover:text-white"
+                  >
+                    Return to conversation
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </main>
+      ) : (
+        <>
+          <main
+            ref={scrollContainerRef}
+            onScroll={handleStreamScroll}
+            className="relative z-10 min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-28 sm:px-4 sm:pb-36"
+          >
+            <div className="mx-auto w-full max-w-[720px] space-y-6 sm:space-y-8">
+              {dayGroups.length === 0 ? (
+                <div className="py-24 text-center text-sm text-zinc-500 dark:text-zinc-400">
+                  Nothing matching "{searchQuery}"
+                </div>
+              ) : (
+                dayGroups.map((group) => (
+                  <section key={group.dayKey} aria-label={group.label} className="space-y-5 sm:space-y-6">
+                    {/* Subtle Unboxed Temporal Divider */}
+                    <div className="flex items-center gap-4">
+                      <div className="h-px flex-1 bg-zinc-900/[0.08] dark:bg-white/[0.08]" />
+                      <span className="font-mono-code text-[11px] font-medium tracking-wider text-zinc-500 dark:text-zinc-400">
+                        {group.label}
+                      </span>
+                      <div className="h-px flex-1 bg-zinc-900/[0.08] dark:bg-white/[0.08]" />
+                    </div>
+
+                    <div className="space-y-5 sm:space-y-6">
+                      {group.messages.map((msg, idx) => {
+                        const isUser = msg.role === 'user';
+                        const isLastAssistant =
+                          !isUser &&
+                          isStreaming &&
+                          idx === group.messages.length - 1 &&
+                          group.dayKey === dayGroups[dayGroups.length - 1]?.dayKey;
+
+                        if (isUser) {
+                          return (
+                            <article key={msg.id} className="flex flex-col items-end gap-1.5">
+                              <div className="chrome-user-bubble max-w-[88%] rounded-[20px] rounded-br-[6px] px-3.5 py-2.5 sm:max-w-[78%] sm:px-4 sm:py-3">
+                                {msg.attachment && (
+                                  <img
+                                    src={msg.attachment.previewUrl}
+                                    alt={msg.attachment.name}
+                                    className="mb-2.5 max-h-56 rounded-xl object-cover grayscale"
+                                  />
+                                )}
+                                {msg.content && (
+                                  <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.6]">
+                                    {msg.content}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="font-mono-code pr-1 text-[11px] text-zinc-500 dark:text-zinc-500">
+                                {formatMessageTime(msg.createdAt)}
+                              </span>
+                            </article>
+                          );
+                        }
+
+                        return (
+                          <article key={msg.id} className="group flex items-start gap-2.5 sm:gap-3.5">
+                            <div className="mt-0.5 shrink-0">
+                              <MiruoMark
+                                size={28}
+                                state={isLastAssistant ? 'thinking' : 'idle'}
+                              />
+                            </div>
+
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              {msg.isError ? (
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-900/12 bg-zinc-900/[0.03] px-4 py-3 text-sm text-zinc-700 dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-300">
+                                  <span>{msg.content}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRetry(msg.id)}
+                                    className="inline-flex items-center gap-1.5 rounded-full border border-zinc-900/15 px-3 py-1.5 text-xs font-medium text-zinc-950 transition-colors hover:bg-zinc-900/5 dark:border-white/15 dark:text-white dark:hover:bg-white/10"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    <span>Retry</span>
+                                  </button>
+                                </div>
+                              ) : msg.content ? (
+                                <MessageContent content={msg.content} />
+                              ) : (
+                                <div
+                                  aria-label="Miruo is thinking"
+                                  className="flex h-7 items-center"
+                                >
+                                  <div className="relative h-[2px] w-16 overflow-hidden rounded-full bg-zinc-900/10 dark:bg-white/10">
+                                    <div className="animate-miruo-shimmer h-full w-8 rounded-full bg-gradient-to-r from-transparent via-zinc-900/70 to-transparent dark:via-white/80" />
+                                  </div>
+                                </div>
+                              )}
+
+                              {msg.content && !msg.isError && !isLastAssistant && (
+                                <div className="flex items-center gap-3 pt-0.5">
+                                  <span className="font-mono-code text-[11px] text-zinc-500 dark:text-zinc-500">
+                                    {formatMessageTime(msg.createdAt)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyMessage(msg.id, msg.content)}
+                                    aria-label={
+                                      copiedId === msg.id ? 'Copied message' : 'Copy message'
+                                    }
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 opacity-75 transition-opacity sm:h-7 sm:w-7 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-zinc-900/5 hover:text-zinc-900 dark:text-zinc-500 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                                  >
+                                    {copiedId === msg.id ? (
+                                      <Check className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))
+              )}
+
+              <div ref={bottomAnchorRef} className="h-px" />
+            </div>
+          </main>
+
+          {/* Bottom Floating Single-Input Dock */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#fafafa] via-[#fafafa]/90 to-transparent px-3.5 pt-5 pb-3.5 dark:from-[#060607] dark:via-[#060607]/90 sm:px-4 sm:pt-8 sm:pb-5">
+            {showScrollBottom && (
+              <div className="pointer-events-auto mb-3 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => scrollToBottom('smooth')}
+                  aria-label="Jump to latest"
+                  className="chrome-frame inline-flex h-9 w-9 items-center justify-center rounded-full text-zinc-700 transition-transform hover:scale-105 dark:text-zinc-200"
+                >
+                  <ArrowDown className="h-4 w-4" strokeWidth={2} />
+                </button>
+              </div>
+            )}
+
+            <div className="pointer-events-auto">
+              <StreamComposer
+                value={inputValue}
+                onChange={setInputValue}
+                onSubmit={() => sendMessage()}
+                onStop={handleStop}
+                isStreaming={isStreaming}
+                attachment={attachment}
+                onAttach={setAttachment}
+                onFocusStateChange={setIsComposerFocused}
+              />
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
