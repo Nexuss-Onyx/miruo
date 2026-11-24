@@ -48,15 +48,15 @@
 ## Phase 3 (P3.3) — Evidence Evaluation Worker & Deterministic Profile Manager
 **Goal:** Validate candidate signals against v2 historical evidence and enforce deterministic single-writer governance before committing active understanding records.
 
-- [ ] **3.1 Evidence Evaluation Worker (`src/pue/evaluatorWorker.ts`)**
+- [x] **3.1 Evidence Evaluation Worker (`src/pue/evaluatorWorker.ts`)**
   - Implement LLM-powered `EvidenceEvaluationInput` → `EvidenceEvaluationResult` evaluator comparing proposals against v2 historical memories (`supporting`, `contradicting`, `contextual`) and existing assertions.
   - Enforce strict rule: evaluator may cite **only** supplied `memoryId` references (rejecting hallucinated evidence IDs) and output valid outcomes (`supported`, `partially_supported`, `contradicted`, `refined`, `duplicate`, `insufficient_evidence`).
-- [ ] **3.2 Authoritative Profile Manager (`src/pue/profileManager.ts`)**
+- [x] **3.2 Authoritative Profile Manager (`src/pue/profileManager.ts`)**
   - Implement deterministic `UnderstandingProfileManager` as the **single authoritative writer** for v3 assertions and `UnderstandingEvidence` links.
   - Enforce dimension-aware promotion thresholds (e.g., single isolated `behavioral_patterns` observation stays `uncertain`/`candidate` rather than auto-promoting to `active`; explicit statements with direct provenance may become `active`; unsupported inferences remain uncommitted/`uncertain`).
   - Block previously `rejected` assertions from silently reactivating when repeated by extraction workers.
   - Perform deterministic deduplication, transactional `ProfileRevision` increments, and `UnderstandingEvidence` creation without copying v2 content bodies.
-- [ ] **3.3 Unit Tests (`src/pue/profileManager.test.ts`)**
+- [x] **3.3 Unit Tests (`src/pue/profileManager.test.ts`)**
   - Verify hallucinated-reference rejection, explicit identity provenance, single-observation pattern gating, rejected-assertion persistence guard, deduplication, and atomic revision bumps.
 
 ---
