@@ -71,7 +71,7 @@
 ## Phase 5 — Simultaneous Background Memory Workforce (Under-the-Hood AI)
 **Goal:** Introduce the dedicated background cognitive model and 7 coordinated workers running silently via 500-RPD Gemini Flash Lite routing.
 
-- [ ] **5.1 Worker Interfaces & Proposal Schemas (`src/memory/workers.ts`)**
+- [x] **5.1 Worker Interfaces & Proposal Schemas (`src/memory/workers.ts`)**
   - Implement structured-JSON Gemini workers routed via `globalChatRouter` (`CHAT_TIER_MODELS` preferring `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` 500-RPD tiers):
     1. **Experience Extractor** (post-turn episode + candidate memory extraction)
     2. **Taxonomy Manager** (controlled 9-category + entity/topic classification)
@@ -80,10 +80,10 @@
     5. **Knowledge Synthesizer** (cross-episode `insights` + Component A Core Memory refresh)
     6. **Memory Retriever Planner** (optional LLM query-understanding assist when heuristics are ambiguous)
     7. **Integrity Auditor** (contradiction, duplicate, and dangling-reference checks)
-- [ ] **5.2 Non-Blocking Background Execution Pipeline (`src/memory/backgroundCoordinator.ts`)**
+- [x] **5.2 Non-Blocking Background Execution Pipeline (`src/memory/backgroundCoordinator.ts`)**
   - Run background cognitive cycles asynchronously after/between turns (plus lightweight pre-turn session state updates) so foreground Chat and Live Voice latency stays fast.
   - Ensure all worker outputs flow strictly as proposals through Phase 2 `MemoryController` (serverless-friendly batch/per-turn sync for Vercel + async worker queue for Node `server.ts`).
-- [ ] **5.3 Unit Tests (`src/memory/workers.test.ts`)**
+- [x] **5.3 Unit Tests (`src/memory/workers.test.ts`)**
   - Test mocked/deterministic worker proposal parsing, conflict resolution, temporal reconciliation anti-drift checks, and audit repairs.
 
 ---
