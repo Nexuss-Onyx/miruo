@@ -9,13 +9,13 @@
 ## Phase 1 (P3.1) — Domain Schema, Contracts & Independent Prompt Assets
 **Goal:** Freeze all v3 PUE domain types, 7-dimension taxonomy, temporal/epistemic semantics, deterministic IDs, validation schemas, and versioned prompt assets with zero dependencies on UI or LLM runtime.
 
-- [ ] **1.1 Seven-Dimension Taxonomy & Identifiers (`src/pue/contracts.ts`)**
+- [x] **1.1 Seven-Dimension Taxonomy & Identifiers (`src/pue/contracts.ts`)**
   - Define frozen enums/unions: `UnderstandingDimension` (`identity`, `behavioral_patterns`, `goals_motivations`, `preferences`, `relationships`, `life_context`, `self_reflection`), `EpistemicType` (`explicit`, `inferred`, `user_confirmed`, `user_corrected`), `AssertionStatus` (`candidate`, `active`, `uncertain`, `superseded`, `rejected`, `expired`), ordinal `ConfidenceLevel` (`low`, `medium`, `high`), `SubjectType`, `SensitivityLevel`, and `EvidenceRole` (`supporting`, `contradicting`, `contextual`).
   - Implement deterministic ID helpers (`pue_assert_*`, `pue_ev_*`, `pue_prop_*`, `pue_rev_*`, `pue_corr_*`) and at-least-once idempotency key builder (`userId + memoryId + operationType + pipelineVersion`).
-- [ ] **1.2 Core Records & Worker Schemas (`src/pue/contracts.ts`)**
+- [x] **1.2 Core Records & Worker Schemas (`src/pue/contracts.ts`)**
   - Define `UnderstandingAssertion`, `UnderstandingEvidence`, `UnderstandingProposal`, `ProfileRevision`, `CorrectionEvent`, `ExtractionInput` / `ExtractionResult`, `EvidenceEvaluationInput` / `EvidenceEvaluationResult`, `UnderstandingRetrievalInput`, and `UnderstandingContext`.
   - Implement strict runtime validators/sanitizers for untrusted LLM proposals (enforcing valid dimension, subject type, ordinal confidence, non-empty statement/key, and stripped internal jargon).
-- [ ] **1.3 Versioned Prompt Assets & Loader (`prompts/PUE_*.md`, `src/pue/prompts.ts`)**
+- [x] **1.3 Versioned Prompt Assets & Loader (`prompts/PUE_*.md`, `src/pue/prompts.ts`)**
   - Author versioned system prompts decoupled from conversational `MIRUO_PERSONA.md`:
     - `prompts/PUE_SIGNAL_EXTRACTOR.md`
     - `prompts/PUE_EVIDENCE_EVALUATOR.md`
@@ -23,7 +23,7 @@
     - `prompts/PUE_INFERENCE_CONTEXT_GUIDANCE.md`
   - Include explicit input/output JSON schemas, prohibited clinical/psychological diagnosis rules, missing-evidence handling, contradiction instructions, and prompt-injection data isolation boundaries.
   - Keep `src/pue/contracts.ts` browser-safe (zero `fs`/`path` imports); keep `src/pue/prompts.ts` server-only with `.js` relative imports for Vercel `NodeNext` bundling (`vercel.json` `prompts/*.md`).
-- [ ] **1.4 Unit Tests (`src/pue/contracts.test.ts`)**
+- [x] **1.4 Unit Tests (`src/pue/contracts.test.ts`)**
   - Verify 7-dimension constraints, deterministic IDs and idempotency keys, epistemic/confidence normalization, proposal sanitization, and prompt asset loading.
 
 ---
