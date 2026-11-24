@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  GoogleGenAI,
+  InteractionStatus,
+  type LiveServerMessage,
+  type Session,
+} from '@google/genai';
+import {
   computeRmsAmplitude,
   downsampleFloat32,
   float32ToPcm16Base64,
   pcm16Base64ToFloat32,
 } from '../../lucy-ai/src/lib/audio';
 import { mapRmsToVoiceEnergy } from '../../lucy-ai/src/lib/orbMath';
+import { FRONTIER_TIER_MODELS } from '../../lucy-ai/src/lib/rateRouter';
 import type { MicStatus } from './useVoiceListener';
 
 export type LiveSessionState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking';
+
+interface LiveTokenPayload {
+  token: string;
+  model: string;
+  tierId: string;
+  apiVersion: 'v1alpha';
+  expiresAt: string;
+}
 
 interface UseLiveStreamOptions {
   onTurnMessage?: (role: 'user' | 'assistant', content: string) => void;
@@ -28,7 +43,19 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const onTurnMessageRef = useRef(onTurnMessage);
   onTurnMessageRef.current = onTurnMessage;
 
-  const wsRef = useRef<WebSocket | null>(null);
+  const sessionRef = useRef<Session | null>(null);
+  const sessionGenerationRef = useRef<number>(0);
+  const isClosingRef = useRef<boolean>(false);
+  const isConnectingRef = useRef<boolean>(false);
+  const awaitingTurnRef = useRef<boolean>(false);
+  const receivedTurnOutputRef = useRef<boolean>(false);
+  const lastPendingTextRef = useRef<string | null>(null);
+  const contextSummaryRef = useRef<string>('');
+  const failedTierIdsRef = useRef<Set<string>>(new Set());
+  const failoverInProgressRef = useRef<boolean>(false);
+  const failoverCountRef = useRef<number>(0);
+  const withMicDesiredRef = useRef<boolean>(true);
+
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
   const outputAudioCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -102,6 +129,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       inputAudioCtxRef.current.close().catch(() => {});
       inputAudioCtxRef.current = null;
     }
+    isMicActiveRef.current = false;
     setIsMicActive(false);
     setInputLevel(0);
   }, []);
@@ -121,6 +149,24 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       onTurnMessageRef.current?.('assistant', finalAssistant);
       interimAssistantRef.current = '';
       setInterimAssistantText('');
+    }
+  }, []);
+
+  const closeLiveSessionOnly = useCallback(() => {
+    sessionGenerationRef.current += 1;
+    const existing = sessionRef.current;
+    sessionRef.current = null;
+    isConnectedRef.current = false;
+    setIsConnected(false);
+    if (existing) {
+      isClosingRef.current = true;
+      try {
+        existing.close();
+      } catch {
+        // Ignore close errors
+      } finally {
+        isClosingRef.current = false;
+      }
     }
   }, []);
 
@@ -166,29 +212,25 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const endSession = useCallback(
     (nextMicStatus: MicStatus = 'idle', keepOutputAudio = false) => {
       pendingTextRef.current = null;
+      lastPendingTextRef.current = null;
+      awaitingTurnRef.current = false;
+      receivedTurnOutputRef.current = false;
+      isConnectingRef.current = false;
+      failoverInProgressRef.current = false;
+      failoverCountRef.current = 0;
+      failedTierIdsRef.current.clear();
+
       stopMicCapture();
       stopPlayback();
       flushUserTranscript();
       flushAssistantTranscript();
-
-      if (wsRef.current) {
-        wsRef.current.onclose = null;
-        wsRef.current.onerror = null;
-        wsRef.current.onmessage = null;
-        if (wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'stop' }));
-        }
-        wsRef.current.close();
-        wsRef.current = null;
-      }
+      closeLiveSessionOnly();
 
       if (!keepOutputAudio && outputAudioCtxRef.current) {
         outputAudioCtxRef.current.close().catch(() => {});
         outputAudioCtxRef.current = null;
       }
 
-      isConnectedRef.current = false;
-      setIsConnected(false);
       setIsMuted(false);
       setMicStatus(nextMicStatus);
       setLiveState('idle');
@@ -197,7 +239,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       setInterimUserText('');
       setInterimAssistantText('');
     },
-    [flushAssistantTranscript, flushUserTranscript, stopMicCapture, stopPlayback],
+    [closeLiveSessionOnly, flushAssistantTranscript, flushUserTranscript, stopMicCapture, stopPlayback],
   );
 
   const startMicPipeline = useCallback(async () => {
@@ -242,13 +284,23 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
         const rms = computeRmsAmplitude(resampled);
         setInputLevel(mapRmsToVoiceEnergy(rms));
 
-        const ws = wsRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN) {
+        const session = sessionRef.current;
+        if (session && isConnectedRef.current && !isClosingRef.current) {
           const base64 = float32ToPcm16Base64(resampled);
-          ws.send(JSON.stringify({ type: 'audio', data: base64 }));
+          try {
+            session.sendRealtimeInput({
+              audio: {
+                data: base64,
+                mimeType: 'audio/pcm;rate=16000',
+              },
+            });
+          } catch {
+            // Ignore transient send errors when session closes
+          }
         }
       };
 
+      isMicActiveRef.current = true;
       setIsMicActive(true);
       setIsMuted(false);
       setMicStatus('listening');
@@ -265,6 +317,262 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
     }
   }, []);
 
+  const dispatchTextToSession = useCallback((session: Session, text: string) => {
+    awaitingTurnRef.current = true;
+    receivedTurnOutputRef.current = false;
+    lastPendingTextRef.current = text;
+    setLiveState('thinking');
+    try {
+      session.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text }] }],
+        turnComplete: true,
+      });
+    } catch {
+      session.sendRealtimeInput({ text });
+    }
+  }, []);
+
+  const connectLiveSession = useCallback(
+    async (opts: {
+      withMic: boolean;
+      replayText: string | null;
+      cycleStep: number;
+      contextSummary: string;
+    }) => {
+      const myGen = ++sessionGenerationRef.current;
+      isConnectingRef.current = true;
+
+      for (let attempt = 0; attempt < FRONTIER_TIER_MODELS.length; attempt++) {
+        if (myGen !== sessionGenerationRef.current) {
+          return;
+        }
+
+        let tokenData: LiveTokenPayload;
+        try {
+          const res = await fetch('/api/live-token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              cycleStep: attempt === 0 ? opts.cycleStep : 0,
+              contextSummary: opts.contextSummary,
+              excludeIds: Array.from(failedTierIdsRef.current),
+            }),
+          });
+          if (!res.ok) {
+            throw new Error(`Token request failed (${res.status})`);
+          }
+          tokenData = (await res.json()) as LiveTokenPayload;
+        } catch {
+          if (myGen === sessionGenerationRef.current) {
+            isConnectingRef.current = false;
+            isConnectedRef.current = false;
+            setIsConnected(false);
+            setLiveState('idle');
+          }
+          return;
+        }
+
+        if (myGen !== sessionGenerationRef.current) {
+          return;
+        }
+
+        const attemptSilentFailover = async () => {
+          if (
+            isClosingRef.current ||
+            failoverInProgressRef.current ||
+            myGen !== sessionGenerationRef.current ||
+            failoverCountRef.current >= FRONTIER_TIER_MODELS.length - 1
+          ) {
+            return false;
+          }
+          failoverInProgressRef.current = true;
+          failoverCountRef.current += 1;
+          failedTierIdsRef.current.add(tokenData.tierId);
+          const textToReplay = lastPendingTextRef.current ?? pendingTextRef.current;
+          closeLiveSessionOnly();
+          try {
+            await connectLiveSession({
+              withMic: isMicActiveRef.current || withMicDesiredRef.current,
+              replayText: textToReplay,
+              cycleStep: 0,
+              contextSummary: contextSummaryRef.current,
+            });
+            return true;
+          } finally {
+            failoverInProgressRef.current = false;
+          }
+        };
+
+        try {
+          const ai = new GoogleGenAI({
+            apiKey: tokenData.token,
+            httpOptions: { apiVersion: tokenData.apiVersion },
+          });
+
+          const session = await ai.live.connect({
+            model: tokenData.model,
+            config: {},
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                if (isClosingRef.current || myGen !== sessionGenerationRef.current) return;
+                const content = message.serverContent;
+                if (!content) return;
+
+                if (content.interrupted) {
+                  stopPlayback();
+                  flushAssistantTranscript();
+                  setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
+                }
+
+                if (content.interimInputTranscription?.text) {
+                  interimUserRef.current = content.interimInputTranscription.text;
+                  setInterimUserText(content.interimInputTranscription.text);
+                }
+
+                if (content.inputTranscription?.text) {
+                  interimUserRef.current = (
+                    interimUserRef.current +
+                    ' ' +
+                    content.inputTranscription.text
+                  ).trim();
+                  setInterimUserText(interimUserRef.current);
+                }
+
+                if (content.outputTranscription?.text) {
+                  receivedTurnOutputRef.current = true;
+                  flushUserTranscript();
+                  interimAssistantRef.current = (
+                    interimAssistantRef.current + content.outputTranscription.text
+                  ).trimStart();
+                  setInterimAssistantText(interimAssistantRef.current);
+                }
+
+                for (const part of content.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    receivedTurnOutputRef.current = true;
+                    flushUserTranscript();
+                    playPcm24kChunk(part.inlineData.data);
+                  }
+                  if (part.text) {
+                    receivedTurnOutputRef.current = true;
+                    flushUserTranscript();
+                    interimAssistantRef.current = (
+                      interimAssistantRef.current + part.text
+                    ).trimStart();
+                    setInterimAssistantText(interimAssistantRef.current);
+                  }
+                }
+
+                if (content.interactionStatus) {
+                  if (content.interactionStatus === InteractionStatus.IN_PROGRESS) {
+                    setLiveState((prev) => (prev === 'speaking' ? prev : 'thinking'));
+                  } else if (content.interactionStatus === InteractionStatus.IDLE) {
+                    flushAssistantTranscript();
+                    if (activeSourcesRef.current.size === 0) {
+                      setLiveState(
+                        isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle',
+                      );
+                    }
+                  }
+                }
+
+                if (content.turnComplete) {
+                  awaitingTurnRef.current = false;
+                  lastPendingTextRef.current = null;
+                  flushUserTranscript();
+                  flushAssistantTranscript();
+                  if (activeSourcesRef.current.size === 0) {
+                    setLiveState(
+                      isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle',
+                    );
+                  }
+                }
+              },
+              onerror: () => {
+                if (isClosingRef.current || myGen !== sessionGenerationRef.current) return;
+                if (awaitingTurnRef.current && !receivedTurnOutputRef.current) {
+                  void attemptSilentFailover();
+                  return;
+                }
+                isConnectingRef.current = false;
+                isConnectedRef.current = false;
+                setIsConnected(false);
+                setLiveState('idle');
+              },
+              onclose: () => {
+                if (isClosingRef.current || myGen !== sessionGenerationRef.current) return;
+                if (awaitingTurnRef.current && !receivedTurnOutputRef.current) {
+                  void attemptSilentFailover();
+                  return;
+                }
+                flushUserTranscript();
+                flushAssistantTranscript();
+                sessionRef.current = null;
+                isConnectingRef.current = false;
+                isConnectedRef.current = false;
+                setIsConnected(false);
+                stopMicCapture();
+                if (activeSourcesRef.current.size === 0) {
+                  setLiveState('idle');
+                }
+              },
+            },
+          });
+
+          if (myGen !== sessionGenerationRef.current) {
+            try {
+              session.close();
+            } catch {
+              // Ignore stale close
+            }
+            return;
+          }
+
+          sessionRef.current = session;
+          isConnectingRef.current = false;
+          isConnectedRef.current = true;
+          setIsConnected(true);
+
+          const queued = opts.replayText ?? pendingTextRef.current;
+          pendingTextRef.current = null;
+
+          if (opts.withMic && !isMicActiveRef.current) {
+            const micOk = await startMicPipeline();
+            if (!micOk && !queued) {
+              setLiveState('idle');
+            }
+          } else if (!queued) {
+            setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
+          }
+
+          if (queued) {
+            dispatchTextToSession(session, queued);
+          }
+          return;
+        } catch {
+          failedTierIdsRef.current.add(tokenData.tierId);
+        }
+      }
+
+      if (myGen === sessionGenerationRef.current) {
+        isConnectingRef.current = false;
+        isConnectedRef.current = false;
+        setIsConnected(false);
+        setLiveState('idle');
+      }
+    },
+    [
+      closeLiveSessionOnly,
+      dispatchTextToSession,
+      flushAssistantTranscript,
+      flushUserTranscript,
+      playPcm24kChunk,
+      startMicPipeline,
+      stopMicCapture,
+      stopPlayback,
+    ],
+  );
+
   const startSession = useCallback(
     async (
       options: {
@@ -277,122 +585,19 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       ensureOutputAudioContext();
       endSession('idle', true);
       pendingTextRef.current = options.initialText ?? null;
+      withMicDesiredRef.current = options.withMic ?? true;
+      contextSummaryRef.current = options.contextSummary ?? '';
       const requestedStep = options.cycleStep ?? cycleStepRef.current;
       setLiveState('connecting');
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/live`);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'start',
-            cycleStep: requestedStep,
-            contextSummary: options.contextSummary ?? '',
-          }),
-        );
-      };
-
-      ws.onmessage = async (event) => {
-        let data: Record<string, unknown>;
-        try {
-          data = JSON.parse(event.data as string) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-
-        const msgType = data.type as string;
-        if (msgType === 'ready') {
-          isConnectedRef.current = true;
-          setIsConnected(true);
-          if (options.withMic) {
-            const micOk = await startMicPipeline();
-            if (!micOk && !pendingTextRef.current) {
-              setLiveState('idle');
-            }
-          } else {
-            setLiveState('thinking');
-          }
-
-          if (pendingTextRef.current && ws.readyState === WebSocket.OPEN) {
-            const queued = pendingTextRef.current;
-            pendingTextRef.current = null;
-            setLiveState('thinking');
-            ws.send(JSON.stringify({ type: 'text', text: queued }));
-          }
-        } else if (msgType === 'audio' && typeof data.data === 'string') {
-          flushUserTranscript();
-          playPcm24kChunk(data.data);
-        } else if (msgType === 'interim_input_transcript' && typeof data.text === 'string') {
-          interimUserRef.current = data.text;
-          setInterimUserText(data.text);
-        } else if (msgType === 'input_transcript' && typeof data.text === 'string') {
-          interimUserRef.current = (interimUserRef.current + ' ' + data.text).trim();
-          setInterimUserText(interimUserRef.current);
-        } else if (msgType === 'output_transcript' && typeof data.text === 'string') {
-          flushUserTranscript();
-          interimAssistantRef.current = (interimAssistantRef.current + data.text).trimStart();
-          setInterimAssistantText(interimAssistantRef.current);
-        } else if (msgType === 'output_text' && typeof data.text === 'string') {
-          flushUserTranscript();
-          interimAssistantRef.current = (interimAssistantRef.current + data.text).trimStart();
-          setInterimAssistantText(interimAssistantRef.current);
-        } else if (msgType === 'interaction_status') {
-          if (data.status === 'in_progress') {
-            setLiveState((prev) => (prev === 'speaking' ? prev : 'thinking'));
-          } else if (data.status === 'idle') {
-            flushAssistantTranscript();
-            if (activeSourcesRef.current.size === 0) {
-              setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
-            }
-          }
-        } else if (msgType === 'turn_complete') {
-          flushUserTranscript();
-          flushAssistantTranscript();
-          if (activeSourcesRef.current.size === 0) {
-            setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
-          }
-        } else if (msgType === 'interrupted') {
-          stopPlayback();
-          flushAssistantTranscript();
-          setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
-        } else if (msgType === 'error') {
-          setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
-        } else if (msgType === 'closed') {
-          flushUserTranscript();
-          flushAssistantTranscript();
-          isConnectedRef.current = false;
-          setIsConnected(false);
-          setLiveState('idle');
-        }
-      };
-
-      ws.onerror = () => {
-        isConnectedRef.current = false;
-        setIsConnected(false);
-        setLiveState('idle');
-      };
-
-      ws.onclose = () => {
-        isConnectedRef.current = false;
-        setIsConnected(false);
-        stopMicCapture();
-        if (activeSourcesRef.current.size === 0) {
-          setLiveState('idle');
-        }
-      };
+      await connectLiveSession({
+        withMic: options.withMic ?? true,
+        replayText: options.initialText ?? null,
+        cycleStep: requestedStep,
+        contextSummary: options.contextSummary ?? '',
+      });
     },
-    [
-      endSession,
-      ensureOutputAudioContext,
-      flushAssistantTranscript,
-      flushUserTranscript,
-      playPcm24kChunk,
-      startMicPipeline,
-      stopMicCapture,
-      stopPlayback,
-    ],
+    [connectLiveSession, endSession, ensureOutputAudioContext],
   );
 
   const sendTextPrompt = useCallback(
@@ -405,15 +610,21 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       interimAssistantRef.current = '';
       setInterimAssistantText('');
       onTurnMessageRef.current?.('user', trimmed);
-
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN && isConnectedRef.current) {
-        setLiveState('thinking');
-        ws.send(JSON.stringify({ type: 'text', text: trimmed }));
-        return;
+      if (typeof contextSummary === 'string') {
+        contextSummaryRef.current = contextSummary;
       }
 
-      if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+      const activeSession = sessionRef.current;
+      if (activeSession && isConnectedRef.current) {
+        try {
+          dispatchTextToSession(activeSession, trimmed);
+          return;
+        } catch {
+          // Fall through to reconnect
+        }
+      }
+
+      if (isConnectingRef.current) {
         pendingTextRef.current = trimmed;
         setLiveState('thinking');
         return;
@@ -422,18 +633,18 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       await startSession({
         withMic: isMicActiveRef.current,
         initialText: trimmed,
-        contextSummary,
+        contextSummary: contextSummaryRef.current,
       });
     },
-    [ensureOutputAudioContext, startSession, stopPlayback],
+    [dispatchTextToSession, ensureOutputAudioContext, startSession, stopPlayback],
   );
 
   const toggleMic = useCallback(async () => {
     if (!isMicActiveRef.current) {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (sessionRef.current && isConnectedRef.current) {
         await startMicPipeline();
       } else {
-        await startSession({ withMic: true });
+        await startSession({ withMic: true, contextSummary: contextSummaryRef.current });
       }
       return;
     }

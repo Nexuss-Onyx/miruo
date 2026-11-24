@@ -1,0 +1,9 @@
+.playwright-cli/
+lucy-ai/.playwright-cli/
+lucy-ai/node_modules/
+lucy-ai/dist/
+dist/
+node_modules/
+.env
+.env.*
+!.env.example
