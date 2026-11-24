@@ -42,15 +42,15 @@
 ## Phase 3 — Metadata-First Retriever, Multi-Factor Ranker & Retrieval Trace
 **Goal:** Build the metadata-first query planner, weighted scoring engine, evidence escalation, and observability trace.
 
-- [ ] **3.1 Query Understanding & Hard Filters (`src/memory/retriever.ts`)**
+- [x] **3.1 Query Understanding & Hard Filters (`src/memory/retriever.ts`)**
   - Extract query type (`historical`, `preference`, `project_decision`, `casual_banter`, `open_loop_check`), candidate entities, topics, and temporal window hints.
   - Apply hard filters before scoring (`sensitivity`, `retention_policy`, active vs `superseded`/`archived`).
-- [ ] **3.2 Weighted Scoring Formula & Ranking (`src/memory/retriever.ts`)**
+- [x] **3.2 Weighted Scoring Formula & Ranking (`src/memory/retriever.ts`)**
   - Implement $S(m, q) = w_r R + w_t T + w_i I + w_c C + w_f F$ with query-adaptive weight profiles.
   - Rank L1 metadata candidates first; retrieve L2 bodies only for top candidates; escalate to L0 `source_refs` only when `needsEvidence` is triggered.
-- [ ] **3.3 Observability Trace (`src/memory/retriever.ts`)**
+- [x] **3.3 Observability Trace (`src/memory/retriever.ts`)**
   - Emit structured `RetrievalTrace` capturing considered IDs, filter exclusions, per-factor scores ($R, T, I, C, F$), selected records, and evidence escalations.
-- [ ] **3.4 Unit Tests (`src/memory/retriever.test.ts`)**
+- [x] **3.4 Unit Tests (`src/memory/retriever.test.ts`)**
   - Verify metadata-first selection, query-profile weight shifts (historical vs preference vs casual), superseded exclusion, evidence escalation, and trace completeness.
 
 ---
