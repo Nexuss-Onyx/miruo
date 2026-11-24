@@ -58,12 +58,12 @@
 ## Phase 4 — Working Memory Workspace (WMW) & 185K Dynamic Context Manager
 **Goal:** Assemble L3 Working Memory Workspace and pack L4 Inference Context accurately within the `25K–40K` operating target and `185K` hard ceiling.
 
-- [ ] **4.1 Workspace Assembler (`src/memory/workspace.ts`)**
+- [x] **4.1 Workspace Assembler (`src/memory/workspace.ts`)**
   - Assemble Component A (Core Memory ≤ 3K), Component B (Manifest ≤ 2K), Component C (Session State ≤ 2K), and Component D (Retrieved Payload ≤ 10K normal, expandable for deep historical recall).
   - Format crisp, natural internal context blocks compatible with `MIRUO_PERSONA.md` (zero internal jargon leaked into replies).
-- [ ] **4.2 Token-Budget & Provider Context Manager (`src/memory/contextManager.ts`)**
+- [x] **4.2 Token-Budget & Provider Context Manager (`src/memory/contextManager.ts`)**
   - Implement provider-calibrated token counting (plus optional Gemini `countTokens` hook), recent-turn packing (`~8K`), output reservation (`8K`), deduplication across recent turns vs retrieved memories, and strict `185,000` ceiling enforcement.
-- [ ] **4.3 Unit Tests (`src/memory/contextManager.test.ts`)**
+- [x] **4.3 Unit Tests (`src/memory/contextManager.test.ts`)**
   - Verify normal `25K–40K` target packing, deep-recall expansion, deduplication, and strict hard-ceiling enforcement under huge simulated multi-year archives.
 
 ---
