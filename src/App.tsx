@@ -107,10 +107,11 @@ export default function App() {
     (
       snapshot: Parameters<typeof applyIncomingMemorySnapshot>[0],
       pueSnapshot?: Parameters<typeof applyIncomingPueSnapshot>[0],
+      pueProfileDeleted?: boolean,
     ) => {
       applyIncomingMemorySnapshot(snapshot);
       if (pueSnapshot) {
-        applyIncomingPueSnapshot(pueSnapshot);
+        applyIncomingPueSnapshot(pueSnapshot, { replace: Boolean(pueProfileDeleted) });
       }
     },
     [],
@@ -335,6 +336,7 @@ export default function App() {
               error?: string;
               memorySnapshot?: unknown;
               pueSnapshot?: unknown;
+              pueProfileDeleted?: boolean;
             };
 
             if (parsed.error) {
@@ -351,7 +353,9 @@ export default function App() {
               applyIncomingMemorySnapshot(parsed.memorySnapshot);
             }
             if (parsed.pueSnapshot) {
-              applyIncomingPueSnapshot(parsed.pueSnapshot);
+              applyIncomingPueSnapshot(parsed.pueSnapshot, {
+                replace: Boolean(parsed.pueProfileDeleted),
+              });
             }
           }
         }

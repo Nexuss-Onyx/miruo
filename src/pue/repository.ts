@@ -667,6 +667,18 @@ abstract class BaseSnapshotUnderstandingRepository implements UnderstandingRepos
             delete userState.evidence[evId];
           }
         }
+        for (const [propId, prop] of Object.entries(userState.proposals)) {
+          if (
+            prop.candidate.dimension === targetAssertion.dimension &&
+            prop.candidate.subjectType === targetAssertion.subjectType &&
+            (prop.candidate.subjectId ?? 'self') === (targetAssertion.subjectId ?? 'self') &&
+            prop.candidate.key === targetAssertion.key &&
+            (prop.candidate.contextScope ?? '').toLowerCase() ===
+              (targetAssertion.contextScope ?? '').toLowerCase()
+          ) {
+            delete userState.proposals[propId];
+          }
+        }
         changedAssertionIds.push(targetAssertion.id);
         break;
       }

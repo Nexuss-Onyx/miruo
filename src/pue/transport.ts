@@ -277,15 +277,53 @@ function mergeUserStates(
   incoming: PueUserUnderstandingState,
 ): PueUserUnderstandingState {
   const userId = base.userId;
-  const assertions: Record<string, UnderstandingAssertion> = { ...base.assertions };
+  const correctionMap = new Map<string, CorrectionEvent>();
+  for (const corr of [...base.corrections, ...incoming.corrections]) {
+    if (corr.userId === userId && !correctionMap.has(corr.id)) {
+      correctionMap.set(corr.id, corr);
+    }
+  }
+  const corrections = Array.from(correctionMap.values()).sort(
+    (a, b) => parseIsoMs(a.createdAt) - parseIsoMs(b.createdAt),
+  );
+
+  // Respect explicit deletion events so stale snapshots cannot resurrect deleted assertions or evidence
+  const latestDeleteMsByAssertion = new Map<string, number>();
+  for (const corr of corrections) {
+    if (corr.correctionType === 'delete' && corr.assertionId) {
+      const ts = parseIsoMs(corr.createdAt);
+      const prev = latestDeleteMsByAssertion.get(corr.assertionId) ?? 0;
+      if (ts >= prev) {
+        latestDeleteMsByAssertion.set(corr.assertionId, ts);
+      }
+    }
+  }
+
+  const assertions: Record<string, UnderstandingAssertion> = {};
+  for (const [id, item] of Object.entries(base.assertions)) {
+    if (item.userId !== userId) continue;
+    const deletedAt = latestDeleteMsByAssertion.get(id);
+    if (deletedAt !== undefined && deletedAt >= parseIsoMs(item.updatedAt)) continue;
+    assertions[id] = item;
+  }
   for (const [id, item] of Object.entries(incoming.assertions)) {
     if (item.userId !== userId) continue;
+    const deletedAt = latestDeleteMsByAssertion.get(id);
+    if (deletedAt !== undefined && deletedAt >= parseIsoMs(item.updatedAt)) continue;
     assertions[id] = choosePreferredAssertion(assertions[id], item);
   }
 
-  const evidence: Record<string, UnderstandingEvidence> = { ...base.evidence };
+  const evidence: Record<string, UnderstandingEvidence> = {};
+  for (const [id, item] of Object.entries(base.evidence)) {
+    if (item.userId !== userId) continue;
+    const deletedAt = latestDeleteMsByAssertion.get(item.assertionId);
+    if (deletedAt !== undefined && deletedAt >= parseIsoMs(item.createdAt)) continue;
+    evidence[id] = item;
+  }
   for (const [id, item] of Object.entries(incoming.evidence)) {
     if (item.userId !== userId) continue;
+    const deletedAt = latestDeleteMsByAssertion.get(item.assertionId);
+    if (deletedAt !== undefined && deletedAt >= parseIsoMs(item.createdAt)) continue;
     if (!evidence[id]) {
       evidence[id] = item;
     }
@@ -317,16 +355,6 @@ function mergeUserStates(
     a.revisionNumber !== b.revisionNumber
       ? a.revisionNumber - b.revisionNumber
       : parseIsoMs(a.createdAt) - parseIsoMs(b.createdAt),
-  );
-
-  const correctionMap = new Map<string, CorrectionEvent>();
-  for (const corr of [...base.corrections, ...incoming.corrections]) {
-    if (corr.userId === userId && !correctionMap.has(corr.id)) {
-      correctionMap.set(corr.id, corr);
-    }
-  }
-  const corrections = Array.from(correctionMap.values()).sort(
-    (a, b) => parseIsoMs(a.createdAt) - parseIsoMs(b.createdAt),
   );
 
   const settings =
@@ -458,3 +486,24 @@ export function buildCompactPueTransportSnapshot(
 
   return compact;
 }
+
+/**
+ * Returns a cloned PueRepositorySnapshot containing strictly the authorized user's bucket
+ * so session/request paths never read or return cross-user understanding state.
+ */
+export function scopePueSnapshotForUser(
+  snapshot: PueRepositorySnapshot,
+  userId: string,
+): PueRepositorySnapshot {
+  const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+  const scoped = createEmptyPueSnapshot(snapshot.updatedAt);
+  if (!cleanUserId) {
+    return scoped;
+  }
+  const userState = snapshot.users[cleanUserId];
+  if (userState) {
+    scoped.users[cleanUserId] = JSON.parse(JSON.stringify(userState)) as PueUserUnderstandingState;
+  }
+  return scoped;
+}
+

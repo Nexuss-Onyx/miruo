@@ -22,6 +22,7 @@ import {
   type UnderstandingRetrievalInput,
 } from './contracts.js';
 import type { UnderstandingRepository } from './repository.js';
+import { globalPueTelemetry } from './telemetry.js';
 import { tokenizeForRetrieval } from '../memory/retriever.js';
 
 export class PersonalUnderstandingRetrievalError extends Error {
@@ -367,8 +368,10 @@ export class PersonalUnderstandingService {
   public async retrieveRelevantUnderstanding(
     input: RetrieveUnderstandingOptions,
   ): Promise<UnderstandingContext> {
+    const startedAt = Date.now();
     const cleanUserId = typeof input.userId === 'string' ? input.userId.trim() : '';
     if (!cleanUserId) {
+      globalPueTelemetry.recordPrivacyViolation('retrieveRelevantUnderstanding: missing userId');
       throw new PersonalUnderstandingRetrievalError(
         'Authorization violation: non-empty userId is required for PUE retrieval.',
       );
@@ -530,6 +533,12 @@ export class PersonalUnderstandingService {
     });
 
     const selected = scored.slice(0, maxResults).map((entry) => toRetrievedAssertion(entry.assertion));
+
+    globalPueTelemetry.recordLatency(
+      'contextRetrieval',
+      Date.now() - startedAt,
+      'retrieveRelevantUnderstanding',
+    );
 
     return {
       profileRevision,

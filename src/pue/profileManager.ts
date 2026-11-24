@@ -46,6 +46,7 @@ import type {
   UnderstandingCorrection,
   UnderstandingRepository,
 } from './repository.js';
+import { globalPueTelemetry } from './telemetry.js';
 import type {
   MemoryEvidence,
   MemoryEvidenceProvider,
@@ -411,6 +412,7 @@ export class UnderstandingProfileManager {
 
     // Retrieve historical evidence from v2 (read-only) with bounded failure handling
     const evidenceMap = new Map<string, MemoryEvidence>();
+    const evidenceStartedAt = Date.now();
     try {
       const [directEvidence, searchedEvidence] = await Promise.all([
         this.evidenceProvider.getEvidenceByIds(cleanUserId, proposal.relatedMemoryIds),
@@ -429,9 +431,23 @@ export class UnderstandingProfileManager {
           evidenceMap.set(item.memoryId, item);
         }
       }
+      globalPueTelemetry.recordLatency(
+        'evidenceRetrieval',
+        Date.now() - evidenceStartedAt,
+        'evaluateAndApply_evidence',
+      );
     } catch (err) {
+      globalPueTelemetry.recordLatency(
+        'evidenceRetrieval',
+        Date.now() - evidenceStartedAt,
+        'evaluateAndApply_evidence_error',
+      );
       const nextRetryCount = proposal.retryCount + 1;
       const nextStatus = nextRetryCount >= this.maxRetries ? 'dead_letter' : 'pending';
+      globalPueTelemetry.recordRetry('evidence_provider_failure');
+      if (nextStatus === 'dead_letter') {
+        globalPueTelemetry.recordDeadLetter(1, 'evidence_provider_exhausted');
+      }
       await this.repository.markProposalStatus(cleanUserId, proposalId, nextStatus, {
         incrementRetry: true,
         failureReason:
@@ -470,6 +486,11 @@ export class UnderstandingProfileManager {
     } catch (err) {
       const nextRetryCount = proposal.retryCount + 1;
       const nextStatus = nextRetryCount >= this.maxRetries ? 'dead_letter' : 'pending';
+      globalPueTelemetry.recordRetry('evidence_evaluator_failure');
+      if (nextStatus === 'dead_letter') {
+        globalPueTelemetry.recordDeadLetter(1, 'evidence_evaluator_exhausted');
+      }
+      globalPueTelemetry.recordProfileUpdateFailure('evidence_evaluation_failed');
       await this.repository.markProposalStatus(cleanUserId, proposalId, nextStatus, {
         incrementRetry: true,
         failureReason:
@@ -479,7 +500,17 @@ export class UnderstandingProfileManager {
       throw err;
     }
 
-    return this.applyEvaluation(cleanUserId, proposal, evaluation, evidenceMap, nowIso);
+    const result = await this.applyEvaluation(
+      cleanUserId,
+      proposal,
+      evaluation,
+      evidenceMap,
+      nowIso,
+    );
+    if (result.revision) {
+      globalPueTelemetry.recordProfileCommit(1);
+    }
+    return result;
   }
 
   public async applyEvaluation(

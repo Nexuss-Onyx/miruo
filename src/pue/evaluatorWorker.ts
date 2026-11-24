@@ -15,6 +15,7 @@ import {
   type EvidenceEvaluationResult,
 } from './contracts.js';
 import { loadPuePrompt } from './prompts.js';
+import { globalPueTelemetry } from './telemetry.js';
 import {
   invokeBackgroundStructuredWorker,
   type WorkerRuntimeOptions,
@@ -84,6 +85,7 @@ export async function runEvidenceEvaluationWorker(
     })),
   });
 
+  const startedAt = Date.now();
   const raw = await invokeBackgroundStructuredWorker(
     {
       worker: 'pue_evidence_evaluator',
@@ -92,9 +94,14 @@ export async function runEvidenceEvaluationWorker(
     },
     options,
   );
+  globalPueTelemetry.recordLlmUsage(
+    Math.ceil((userPrompt.length + JSON.stringify(raw ?? {}).length) / 4),
+    'pue_evidence_evaluator',
+  );
 
   const validation = validateEvidenceEvaluationResult(raw, allowedMemoryIds);
   if (!validation.valid || !validation.sanitized) {
+    globalPueTelemetry.recordValidationAttempt(1, 'evaluator_schema_invalid');
     throw new EvidenceEvaluationWorkerError(
       `Invalid evidence evaluation output: ${validation.errors.join('; ')}`,
     );
@@ -108,11 +115,15 @@ export async function runEvidenceEvaluationWorker(
   if (result.targetAssertionId) {
     const existingIds = new Set(existingAssertions.map((a) => a.id));
     if (!existingIds.has(result.targetAssertionId)) {
+      globalPueTelemetry.recordValidationAttempt(1, 'evaluator_hallucinated_target_assertion');
       throw new EvidenceEvaluationWorkerError(
         `Hallucinated targetAssertionId "${result.targetAssertionId}" not present in existingAssertions.`,
       );
     }
   }
+
+  globalPueTelemetry.recordValidationAttempt(0);
+  globalPueTelemetry.recordLatency('evaluation', Date.now() - startedAt, 'pue_evidence_evaluator');
 
   // Enforce anti-false-certainty: insufficient_evidence cannot request blind active creation/update
   if (
@@ -121,12 +132,23 @@ export async function runEvidenceEvaluationWorker(
       result.recommendedAction === 'update' ||
       result.recommendedAction === 'supersede')
   ) {
+    globalPueTelemetry.recordEvaluationOutcome({
+      outcome: result.outcome,
+      unsupported: true,
+      operation: 'evaluator_clamped_insufficient',
+    });
     return {
       ...result,
       recommendedAction: 'retain_uncertain',
       confidence: result.confidence === 'high' ? 'medium' : result.confidence,
     };
   }
+
+  globalPueTelemetry.recordEvaluationOutcome({
+    outcome: result.outcome,
+    unsupported: result.outcome === 'insufficient_evidence',
+    operation: 'pue_evidence_evaluator',
+  });
 
   return result;
 }

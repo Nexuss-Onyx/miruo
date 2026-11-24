@@ -15,11 +15,14 @@ import {
 } from '../../lucy-ai/src/lib/rateRouter.js';
 import type { CoordinatorTurnInput } from '../memory/backgroundCoordinator.js';
 import {
+  applyServerPueCorrection,
   prepareServerTurnContext,
   recordCompletedTurnExperiences,
   runServerMemorySync,
+  type ServerPueCorrectionActionPayload,
 } from '../memory/serverMemory.js';
 import type { MemoryStoreSnapshot } from '../memory/store.js';
+import { UserCorrectionError } from '../pue/correctionService.js';
 import type { PueRepositorySnapshot } from '../pue/transport.js';
 
 export interface IncomingAttachment {
@@ -63,14 +66,25 @@ export interface LiveTokenRequestBody {
 
 export interface MemorySyncRequestBody {
   sessionId?: string;
+  userId?: string;
+  authorizedUserId?: string;
   turns?: CoordinatorTurnInput[];
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  correction?: ServerPueCorrectionActionPayload;
   forceConsolidation?: boolean;
   forceSynthesis?: boolean;
   forceAudit?: boolean;
   skipLlmExtraction?: boolean;
   queued?: boolean;
+}
+
+export interface PueCorrectionRequestBody {
+  sessionId?: string;
+  userId?: string;
+  authorizedUserId?: string;
+  pueSnapshot?: PueRepositorySnapshot;
+  correction?: ServerPueCorrectionActionPayload;
 }
 
 export interface LiveTokenResponse {
@@ -520,7 +534,7 @@ export async function createChatSseStream(
     ? Object.keys(body.memorySnapshot.memories).length
     : 0;
 
-  const { sessionId, packed, pueSnapshot } = await prepareServerTurnContext({
+  const { sessionId, packed, pueSnapshot, pueProfileDeleted } = await prepareServerTurnContext({
     sessionId: body.sessionId,
     channelMode: 'chat',
     baseSystemInstruction: loadMiruoPersonaPrompt(),
@@ -696,6 +710,7 @@ export async function createChatSseStream(
               done: true,
               memorySnapshot: updatedSnapshot,
               pueSnapshot,
+              pueProfileDeleted,
               traceId,
             })}\n\n`,
           ),
@@ -1054,15 +1069,46 @@ export async function createMiruoLiveToken(
 }
 
 export async function syncMiruoMemory(body: MemorySyncRequestBody = {}) {
-  return runServerMemorySync({
-    sessionId: body.sessionId,
-    turns: Array.isArray(body.turns) ? body.turns : [],
-    memorySnapshot: body.memorySnapshot,
-    pueSnapshot: body.pueSnapshot,
-    forceConsolidation: body.forceConsolidation,
-    forceSynthesis: body.forceSynthesis,
-    forceAudit: body.forceAudit,
-    skipLlmExtraction: body.skipLlmExtraction,
-    queued: body.queued,
-  });
+  try {
+    return await runServerMemorySync({
+      sessionId: body.sessionId,
+      userId: body.userId,
+      authorizedUserId: body.authorizedUserId,
+      turns: Array.isArray(body.turns) ? body.turns : [],
+      memorySnapshot: body.memorySnapshot,
+      pueSnapshot: body.pueSnapshot,
+      correction: body.correction,
+      forceConsolidation: body.forceConsolidation,
+      forceSynthesis: body.forceSynthesis,
+      forceAudit: body.forceAudit,
+      skipLlmExtraction: body.skipLlmExtraction,
+      queued: body.queued,
+    });
+  } catch (err) {
+    if (err instanceof UserCorrectionError) {
+      throw new ApiHttpError(err.statusCode, err.message);
+    }
+    throw err;
+  }
 }
+
+export async function applyMiruoPueCorrection(body: PueCorrectionRequestBody = {}) {
+  if (!body.correction || typeof body.correction !== 'object' || !body.correction.action) {
+    throw new ApiHttpError(400, 'A valid PUE correction action payload is required.');
+  }
+  try {
+    return await applyServerPueCorrection({
+      sessionId: body.sessionId,
+      userId: body.userId,
+      authorizedUserId: body.authorizedUserId,
+      pueSnapshot: body.pueSnapshot,
+      correction: body.correction,
+    });
+  } catch (err) {
+    if (err instanceof UserCorrectionError) {
+      throw new ApiHttpError(err.statusCode, err.message);
+    }
+    throw err;
+  }
+}
+

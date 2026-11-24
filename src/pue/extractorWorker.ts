@@ -24,6 +24,7 @@ import {
 } from './contracts.js';
 import { PUE_PROMPT_VERSIONS, loadPuePrompt } from './prompts.js';
 import type { UnderstandingRepository } from './repository.js';
+import { globalPueTelemetry } from './telemetry.js';
 import type { NormalizedMemoryEvent } from './v2Adapters.js';
 import {
   invokeBackgroundStructuredWorker,
@@ -158,6 +159,7 @@ export async function runPersonalSignalExtractionWorker(
     taxonomyVersion,
   });
 
+  const startedAt = Date.now();
   const raw = (await invokeBackgroundStructuredWorker(
     {
       worker: 'pue_signal_extractor',
@@ -166,6 +168,10 @@ export async function runPersonalSignalExtractionWorker(
     },
     options,
   )) as Record<string, unknown>;
+  globalPueTelemetry.recordLlmUsage(
+    Math.ceil((userPrompt.length + JSON.stringify(raw ?? {}).length) / 4),
+    'pue_signal_extractor',
+  );
 
   const rawCandidates = Array.isArray(raw?.candidates) ? raw.candidates : [];
   const validCandidates: ExtractionCandidate[] = [];
@@ -174,6 +180,7 @@ export async function runPersonalSignalExtractionWorker(
   for (const item of rawCandidates) {
     if (!item || typeof item !== 'object') {
       rejectedCandidateReasons.push('Candidate entry was not an object.');
+      globalPueTelemetry.recordValidationAttempt(1, 'extractor_non_object');
       continue;
     }
 
@@ -188,6 +195,7 @@ export async function runPersonalSignalExtractionWorker(
       rejectedCandidateReasons.push(
         `Rejected candidate "${String(obj.key ?? 'unknown')}": cited only unknown sourceMemoryIds.`,
       );
+      globalPueTelemetry.recordValidationAttempt(1, 'extractor_hallucinated_source_id');
       continue;
     }
 
@@ -202,6 +210,7 @@ export async function runPersonalSignalExtractionWorker(
     const validation = validateExtractionCandidate(obj);
     if (!validation.valid || !validation.sanitized) {
       rejectedCandidateReasons.push(validation.errors.join('; '));
+      globalPueTelemetry.recordValidationAttempt(1, 'extractor_schema_invalid');
       continue;
     }
 
@@ -209,9 +218,11 @@ export async function runPersonalSignalExtractionWorker(
     const prohibitedReason = containsProhibitedClaim(normalized);
     if (prohibitedReason) {
       rejectedCandidateReasons.push(prohibitedReason);
+      globalPueTelemetry.recordValidationAttempt(1, 'extractor_prohibited_claim');
       continue;
     }
 
+    globalPueTelemetry.recordValidationAttempt(0);
     validCandidates.push(normalized);
   }
 
@@ -257,6 +268,8 @@ export async function runPersonalSignalExtractionWorker(
 
     proposals.push(proposal);
   }
+
+  globalPueTelemetry.recordLatency('extraction', Date.now() - startedAt, 'pue_signal_extractor');
 
   return {
     result: { candidates: validCandidates },

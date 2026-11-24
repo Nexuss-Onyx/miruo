@@ -12,6 +12,7 @@ import {
 } from '@google/genai';
 import {
   ApiHttpError,
+  applyMiruoPueCorrection,
   buildLiveConnectConfig,
   buildOrderedLiveModelCandidates,
   createChatSseStream,
@@ -27,6 +28,7 @@ import {
   type ChatRequestBody,
   type LiveTokenRequestBody,
   type MemorySyncRequestBody,
+  type PueCorrectionRequestBody,
   type TranscribeRequestBody,
 } from './src/server/miruoApi.js';
 import {
@@ -176,6 +178,21 @@ async function createServer() {
     }
   });
 
+  app.post('/api/pue-correction', async (req, res) => {
+    try {
+      const result = await applyMiruoPueCorrection((req.body || {}) as PueCorrectionRequestBody);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Unable to apply understanding correction.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -275,6 +292,7 @@ async function createServer() {
             type: 'memory_sync',
             memorySnapshot: synced.memorySnapshot,
             pueSnapshot: synced.pueSnapshot,
+            pueProfileDeleted: synced.pueProfileDeleted,
           });
         })
         .catch(() => {

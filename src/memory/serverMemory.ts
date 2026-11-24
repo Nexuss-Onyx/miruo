@@ -31,14 +31,22 @@ import {
   PueBackgroundCoordinator,
   type PueCoordinatorCycleReport,
 } from '../pue/coordinator.js';
+import {
+  UserCorrectionError,
+  UserCorrectionService,
+  type PueCorrectionActionRequest,
+  type PueCorrectionResult,
+} from '../pue/correctionService.js';
 import { loadPuePrompt } from '../pue/prompts.js';
 import { InMemoryUnderstandingRepository } from '../pue/repository.js';
 import { PersonalUnderstandingService } from '../pue/retriever.js';
+import { globalPueTelemetry } from '../pue/telemetry.js';
 import {
   buildCompactPueTransportSnapshot,
   createEmptyPueSnapshot,
   isValidPueSnapshot,
   mergePueSnapshots,
+  scopePueSnapshotForUser,
   type PueRepositorySnapshot,
 } from '../pue/transport.js';
 import {
@@ -81,16 +89,52 @@ export interface PrepareServerTurnOutput {
   snapshot: MemoryStoreSnapshot;
   pueSnapshot: PueRepositorySnapshot;
   pueContext: UnderstandingContext;
+  pueProfileDeleted: boolean;
   controller: MemoryController;
   coordinator: BackgroundMemoryCoordinator;
 }
 
+export type ServerPueCorrectionActionPayload =
+  | { action: 'confirm'; assertionId: string; reason?: string }
+  | { action: 'reject'; assertionId: string; reason?: string }
+  | {
+      action: 'correct';
+      assertionId: string;
+      correctedStatement?: string;
+      correctedValue?: Record<string, unknown>;
+      reason?: string;
+    }
+  | {
+      action: 'update_preference';
+      assertionId?: string;
+      key?: string;
+      statement?: string;
+      contextScope?: string;
+      correctedValue?: Record<string, unknown>;
+      reason?: string;
+    }
+  | { action: 'mark_outdated'; assertionId: string; reason?: string }
+  | { action: 'delete'; assertionId: string; reason?: string }
+  | { action: 'delete_profile'; reason?: string }
+  | {
+      action: 'disable_category';
+      dimension: import('../pue/contracts.js').UnderstandingDimension;
+      reason?: string;
+    }
+  | {
+      action: 'enable_category';
+      dimension: import('../pue/contracts.js').UnderstandingDimension;
+      reason?: string;
+    };
+
 export interface SyncServerMemoryInput {
   sessionId?: string;
   userId?: string;
+  authorizedUserId?: string;
   turns?: readonly CoordinatorTurnInput[];
   memorySnapshot?: MemoryStoreSnapshot | null;
   pueSnapshot?: PueRepositorySnapshot | null;
+  correction?: ServerPueCorrectionActionPayload | null;
   forceConsolidation?: boolean;
   forcePueConsolidation?: boolean;
   forceSynthesis?: boolean;
@@ -106,9 +150,27 @@ export interface SyncServerMemoryOutput {
   sessionId: string;
   memorySnapshot: MemoryStoreSnapshot;
   pueSnapshot: PueRepositorySnapshot;
+  pueProfileDeleted: boolean;
   report: BackgroundCycleReport;
   pueReport: PueCoordinatorCycleReport | null;
   skippedDuplicateExtraction: boolean;
+}
+
+export interface ServerPueCorrectionInput {
+  sessionId?: string;
+  userId?: string;
+  authorizedUserId?: string;
+  pueSnapshot?: PueRepositorySnapshot | null;
+  correction: ServerPueCorrectionActionPayload;
+  nowIso?: string;
+}
+
+export interface ServerPueCorrectionOutput {
+  sessionId: string;
+  userId: string;
+  result: PueCorrectionResult;
+  pueSnapshot: PueRepositorySnapshot;
+  pueProfileDeleted: boolean;
 }
 
 interface SessionRuntime {
@@ -120,6 +182,7 @@ interface SessionRuntime {
   pueEvidenceProvider: V2SnapshotMemoryEvidenceProvider;
   pueRetriever: PersonalUnderstandingService;
   pueCoordinator: PueBackgroundCoordinator;
+  pueCorrectionService: UserCorrectionService;
 }
 
 const MAX_TRACE_BUFFER = 50;
@@ -161,9 +224,14 @@ function resolvePueUserId(sessionId: string, userId?: string): string {
   return trimmed || sessionId;
 }
 
-function safeReadCompactPueSnapshot(repo: InMemoryUnderstandingRepository): PueRepositorySnapshot {
+function safeReadCompactPueSnapshot(
+  repo: InMemoryUnderstandingRepository,
+  userId?: string,
+): PueRepositorySnapshot {
   try {
-    return buildCompactPueTransportSnapshot(repo.readSnapshot());
+    const raw = repo.readSnapshot();
+    const scoped = userId ? scopePueSnapshotForUser(raw, userId) : raw;
+    return buildCompactPueTransportSnapshot(scoped);
   } catch {
     return createEmptyPueSnapshot();
   }
@@ -174,7 +242,14 @@ function getOrCreateSessionRuntime(
   incomingSnapshot?: MemoryStoreSnapshot | null,
   llmCaller?: BackgroundLlmCaller,
   incomingPueSnapshot?: PueRepositorySnapshot | null,
+  pueUserId?: string,
 ): SessionRuntime {
+  const scopedIncomingPue = isValidPueSnapshot(incomingPueSnapshot)
+    ? pueUserId
+      ? scopePueSnapshotForUser(incomingPueSnapshot, pueUserId)
+      : incomingPueSnapshot
+    : undefined;
+
   let existing = sessionRuntimes.get(sessionId);
   if (!existing) {
     const adapter = new InMemoryMemoryStoreAdapter(
@@ -185,9 +260,7 @@ function getOrCreateSessionRuntime(
       ...(llmCaller ? { llmCaller } : {}),
     });
 
-    const pueRepo = new InMemoryUnderstandingRepository(
-      isValidPueSnapshot(incomingPueSnapshot) ? incomingPueSnapshot : undefined,
-    );
+    const pueRepo = new InMemoryUnderstandingRepository(scopedIncomingPue);
     const pueEvidenceProvider = new V2SnapshotMemoryEvidenceProvider({
       source: () => adapter.readSnapshot(),
       allowedSessionsResolver: () => new Set([sessionId]),
@@ -198,6 +271,7 @@ function getOrCreateSessionRuntime(
       evidenceProvider: pueEvidenceProvider,
       ...(llmCaller ? { llmCaller } : {}),
     });
+    const pueCorrectionService = new UserCorrectionService({ repository: pueRepo });
 
     existing = {
       adapter,
@@ -208,6 +282,7 @@ function getOrCreateSessionRuntime(
       pueEvidenceProvider,
       pueRetriever,
       pueCoordinator,
+      pueCorrectionService,
     };
     sessionRuntimes.set(sessionId, existing);
     return existing;
@@ -218,9 +293,9 @@ function getOrCreateSessionRuntime(
     existing.adapter.writeSnapshot(merged);
   }
 
-  if (isValidPueSnapshot(incomingPueSnapshot)) {
+  if (scopedIncomingPue) {
     try {
-      const mergedPue = mergePueSnapshots(existing.pueRepo.readSnapshot(), incomingPueSnapshot);
+      const mergedPue = mergePueSnapshots(existing.pueRepo.readSnapshot(), scopedIncomingPue);
       existing.pueRepo.writeSnapshot(mergedPue);
     } catch {
       // Non-fatal: keep existing server PUE state if incoming snapshot is malformed
@@ -324,6 +399,7 @@ export async function prepareServerTurnContext(
     input.memorySnapshot,
     input.llmCaller,
     input.pueSnapshot,
+    pueUserId,
   );
 
   const incomingMessages = Array.isArray(input.messages) ? input.messages : [];
@@ -335,11 +411,32 @@ export async function prepareServerTurnContext(
     nowIso,
   );
 
-  // Read-only PUE retrieval (never triggers LLM writes or blocks foreground chat/voice on failure)
-  const pueQueryText =
+  const latestUserUtterance =
     input.queryText ??
     [...incomingMessages].reverse().find((m) => m.role === 'user')?.content ??
     '';
+
+  // Deterministic, sub-millisecond natural conversational correction check before retrieval
+  // so user corrections, rejections, category opt-outs, or deletions take effect immediately.
+  let pueProfileDeleted = false;
+  if (latestUserUtterance.trim()) {
+    try {
+      const corrRes = await runtime.pueCorrectionService.processNaturalConversationalCorrection({
+        userId: pueUserId,
+        authorizedUserId: pueUserId,
+        utterance: latestUserUtterance,
+        nowIso,
+      });
+      if (corrRes.profileDeleted) {
+        pueProfileDeleted = true;
+      }
+    } catch {
+      // Non-blocking: retrieval continues safely even if correction parsing fails
+    }
+  }
+
+  // Read-only PUE retrieval (never triggers LLM writes or blocks foreground chat/voice on failure)
+  const pueQueryText = latestUserUtterance;
 
   let pueContext: UnderstandingContext = { profileRevision: 0, assertions: [] };
   let pueGuidance: string | undefined;
@@ -409,8 +506,9 @@ export async function prepareServerTurnContext(
     sessionId,
     packed,
     snapshot: buildCompactMemoryTransportSnapshot(runtime.controller.getSnapshot()),
-    pueSnapshot: safeReadCompactPueSnapshot(runtime.pueRepo),
+    pueSnapshot: safeReadCompactPueSnapshot(runtime.pueRepo, pueUserId),
     pueContext,
+    pueProfileDeleted,
     controller: runtime.controller,
     coordinator: runtime.coordinator,
   };
@@ -460,6 +558,54 @@ export function recordCompletedTurnExperiences(options: {
 }
 
 /**
+ * Executes explicit user confirmation, correction, rejection, category opt-out,
+ * or profile deletion against the user-isolated PUE repository.
+ */
+export async function applyServerPueCorrection(
+  input: ServerPueCorrectionInput,
+): Promise<ServerPueCorrectionOutput> {
+  const sessionId = resolveSessionId(input.sessionId);
+  const pueUserId = resolvePueUserId(sessionId, input.userId);
+  const authorizedUserId =
+    typeof input.authorizedUserId === 'string' && input.authorizedUserId.trim()
+      ? input.authorizedUserId.trim()
+      : pueUserId;
+
+  if (authorizedUserId !== pueUserId) {
+    globalPueTelemetry.recordPrivacyViolation('applyServerPueCorrection: cross-user attempt');
+    throw new UserCorrectionError(
+      'Authorization violation: cannot modify another user’s understanding profile.',
+      403,
+    );
+  }
+
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const runtime = getOrCreateSessionRuntime(
+    sessionId,
+    undefined,
+    undefined,
+    input.pueSnapshot,
+    pueUserId,
+  );
+
+  const actionReq: PueCorrectionActionRequest = {
+    ...input.correction,
+    userId: pueUserId,
+    authorizedUserId,
+    nowIso,
+  } as PueCorrectionActionRequest;
+
+  const result = await runtime.pueCorrectionService.applyAction(actionReq);
+  return {
+    sessionId,
+    userId: pueUserId,
+    result,
+    pueSnapshot: safeReadCompactPueSnapshot(runtime.pueRepo, pueUserId),
+    pueProfileDeleted: result.profileDeleted,
+  };
+}
+
+/**
  * Executes the v2 7-worker background cognitive cycle AND v3 PUE background extraction,
  * evaluation & consolidation asynchronously (Node server) or synchronously per turn (Vercel `/api/memory-sync`),
  * never throwing or failing foreground conversation flows if PUE workers encounter errors.
@@ -469,12 +615,17 @@ export async function runServerMemorySync(
 ): Promise<SyncServerMemoryOutput> {
   const sessionId = resolveSessionId(input.sessionId);
   const pueUserId = resolvePueUserId(sessionId, input.userId);
+  const authorizedUserId =
+    typeof input.authorizedUserId === 'string' && input.authorizedUserId.trim()
+      ? input.authorizedUserId.trim()
+      : pueUserId;
   const nowIso = input.nowIso ?? new Date().toISOString();
   const runtime = getOrCreateSessionRuntime(
     sessionId,
     input.memorySnapshot,
     input.llmCaller,
     input.pueSnapshot,
+    pueUserId,
   );
   const turns = Array.isArray(input.turns) ? input.turns : [];
 
@@ -520,9 +671,44 @@ export async function runServerMemorySync(
     }
   }
 
+  let pueProfileDeleted = false;
+  if (input.correction && !input.skipPueSync) {
+    const explicitResult = await runtime.pueCorrectionService.applyAction({
+      ...input.correction,
+      userId: pueUserId,
+      authorizedUserId,
+      nowIso,
+    } as PueCorrectionActionRequest);
+    if (explicitResult.profileDeleted) {
+      pueProfileDeleted = true;
+    }
+  }
+
+  // Also detect spoken/text natural user corrections in synced user turns
+  if (!input.skipPueSync && !pueProfileDeleted && authorizedUserId === pueUserId) {
+    for (const turn of turns) {
+      if (turn.role !== 'user' || !turn.content.trim()) continue;
+      try {
+        const naturalCorr = await runtime.pueCorrectionService.processNaturalConversationalCorrection({
+          userId: pueUserId,
+          authorizedUserId,
+          utterance: turn.content,
+          nowIso,
+        });
+        if (naturalCorr.profileDeleted) {
+          pueProfileDeleted = true;
+          break;
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+  }
+
   let pueReport: PueCoordinatorCycleReport | null = null;
   const shouldRunPue =
     !input.skipPueSync &&
+    !pueProfileDeleted &&
     (!cycleInput.skipLlmExtraction || Boolean(input.forcePueConsolidation));
 
   if (shouldRunPue) {
@@ -563,7 +749,8 @@ export async function runServerMemorySync(
   return {
     sessionId,
     memorySnapshot: buildCompactMemoryTransportSnapshot(runtime.controller.getSnapshot()),
-    pueSnapshot: safeReadCompactPueSnapshot(runtime.pueRepo),
+    pueSnapshot: safeReadCompactPueSnapshot(runtime.pueRepo, pueUserId),
+    pueProfileDeleted,
     report,
     pueReport,
     skippedDuplicateExtraction: alreadyExtractedAllTurns,

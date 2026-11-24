@@ -20,6 +20,7 @@ import {
   type ProfileUpdateResult,
 } from './profileManager.js';
 import type { UnderstandingRepository } from './repository.js';
+import { globalPueTelemetry } from './telemetry.js';
 import {
   MemoryEventAdapter,
   type MemoryEvidenceProvider,
@@ -106,13 +107,21 @@ export class PueBackgroundCoordinator {
       });
   }
 
+  private pendingQueueCount = 0;
+
   /**
    * Non-blocking serialized execution for long-lived Node runtime (`server.ts`).
    */
   public scheduleCycle(input: PueCoordinatorCycleInput): Promise<PueCoordinatorCycleReport> {
+    this.pendingQueueCount += 1;
+    globalPueTelemetry.setQueueDepth(this.pendingQueueCount);
     const job = this.cycleQueue
       .catch(() => undefined)
-      .then(() => this.runCycle(input));
+      .then(() => this.runCycle(input))
+      .finally(() => {
+        this.pendingQueueCount = Math.max(0, this.pendingQueueCount - 1);
+        globalPueTelemetry.setQueueDepth(this.pendingQueueCount);
+      });
     this.cycleQueue = job.catch(() => undefined);
     return job;
   }
@@ -125,8 +134,10 @@ export class PueBackgroundCoordinator {
    * Bounded synchronous execution for Vercel serverless (`waitUntil` / `/api/memory-sync`).
    */
   public async runCycle(input: PueCoordinatorCycleInput): Promise<PueCoordinatorCycleReport> {
+    const cycleStartedAt = Date.now();
     const cleanUserId = typeof input.userId === 'string' ? input.userId.trim() : '';
     if (!cleanUserId) {
+      globalPueTelemetry.recordPrivacyViolation('PueBackgroundCoordinator.runCycle: missing userId');
       throw new Error('PueBackgroundCoordinator.runCycle requires a non-empty userId.');
     }
 
@@ -262,13 +273,16 @@ export class PueBackgroundCoordinator {
       nextCycleCount % this.consolidationIntervalCycles === 0;
 
     if (shouldConsolidate) {
+      const consStartedAt = Date.now();
       try {
         report.consolidationResult = await this.profileManager.consolidate(cleanUserId, {
           nowIso,
           skipLlmConsolidation: input.skipLlmConsolidation,
           ...(input.llmCaller ? { llmCaller: input.llmCaller } : {}),
         });
+        globalPueTelemetry.recordLatency('consolidation', Date.now() - consStartedAt, 'consolidate');
       } catch (err) {
+        globalPueTelemetry.recordProfileUpdateFailure('consolidation_failed');
         report.errors.push(
           `Consolidation failed: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -277,6 +291,7 @@ export class PueBackgroundCoordinator {
       try {
         await this.profileManager.expireStaleContext(cleanUserId, { nowIso });
       } catch (err) {
+        globalPueTelemetry.recordProfileUpdateFailure('stale_expiration_failed');
         report.errors.push(
           `Stale-context expiration failed: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -286,6 +301,7 @@ export class PueBackgroundCoordinator {
     const deadLetters = await this.repository.listDeadLetterProposals(cleanUserId);
     report.deadLetterProposalIds = deadLetters.map((p) => p.id);
     report.profileRevisionAfter = await this.repository.getProfileRevision(cleanUserId);
+    globalPueTelemetry.recordLatency('jobTotal', Date.now() - cycleStartedAt, 'pue_runCycle');
 
     return report;
   }

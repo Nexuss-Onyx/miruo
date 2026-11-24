@@ -47,7 +47,11 @@ interface LiveTokenPayload {
 
 interface UseLiveStreamOptions {
   onTurnMessage?: (role: 'user' | 'assistant', content: string) => void;
-  onMemorySync?: (snapshot: MemoryStoreSnapshot, pueSnapshot?: PueRepositorySnapshot) => void;
+  onMemorySync?: (
+    snapshot: MemoryStoreSnapshot,
+    pueSnapshot?: PueRepositorySnapshot,
+    pueProfileDeleted?: boolean,
+  ) => void;
 }
 
 function createAudioContextWithFallback(preferredSampleRate: number): AudioContext {
@@ -582,11 +586,12 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
           } else if (msgType === 'memory_sync' && data.memorySnapshot) {
             const syncedSnapshot = data.memorySnapshot as MemoryStoreSnapshot;
             const syncedPueSnapshot = data.pueSnapshot as PueRepositorySnapshot | undefined;
+            const pueProfileDeleted = Boolean(data.pueProfileDeleted);
             memorySnapshotRef.current = syncedSnapshot;
             if (syncedPueSnapshot) {
               pueSnapshotRef.current = syncedPueSnapshot;
             }
-            onMemorySyncRef.current?.(syncedSnapshot, syncedPueSnapshot);
+            onMemorySyncRef.current?.(syncedSnapshot, syncedPueSnapshot, pueProfileDeleted);
           } else if (msgType === 'interrupted') {
             stopPlayback();
             flushAssistantTranscript();

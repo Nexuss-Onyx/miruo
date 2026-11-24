@@ -97,16 +97,16 @@
 ## Phase 6 (P3.6) — User Correction & Governance, Evaluation Suite & Full End-to-End Verification
 **Goal:** Implement user confirmation/correction/deletion governance, internal observability, comprehensive LLM/functional evaluation, and full end-to-end verification across Chat and Live Voice.
 
-- [ ] **6.1 User Correction, Confirmation & Deletion Service (`src/pue/correctionService.ts`, `api/pue-correction.ts` / `/api/memory-sync` integration)**
+- [x] **6.1 User Correction, Confirmation & Deletion Service (`src/pue/correctionService.ts`, `api/pue-correction.ts` / `/api/memory-sync` integration)**
   - Implement `User Correction Service` supporting: confirm, reject, correct statement, update preference, mark outdated/expired, disable selected understanding categories, and full deletion propagation across assertions, evidence links, and proposals.
   - Wire natural conversational correction handling under the hood (high-priority `user_confirmed` / `user_corrected` / `rejected` signals overriding lower-confidence LLM inferences and persisting `CorrectionEvent` audit entries).
-- [ ] **6.2 Privacy Isolation & Server-Side Observability (`src/pue/telemetry.ts`)**
+- [x] **6.2 Privacy Isolation & Server-Side Observability (`src/pue/telemetry.ts`)**
   - Enforce strict user/session authorization boundaries on every repository/retrieval call and restricted sensitivity safeguards.
   - Instrument server-side metrics/ring-buffer logs (queue depth, job latency, retry/dead-letter counts, schema validation failure rate, evidence retrieval latency, context token size, unsupported inference rate, correction/rejection rate) with **zero UI telemetry**.
-- [ ] **6.3 Comprehensive Evaluation & E2E Test Suite (`src/pue/evaluation.test.ts`, `src/pue/integration.test.ts`)**
+- [x] **6.3 Comprehensive Evaluation & E2E Test Suite (`src/pue/evaluation.test.ts`, `src/pue/integration.test.ts`)**
   - Cover all 17 functional test cases (`SPECS/Personal_Uderstanding_Engine.md` Section 14.1) plus versioned evaluation dataset (explicit vs ambiguous claims, repeated patterns, context-dependent contradictions, goal shifts, unsupported psychological labels, prompt-injection resistance, sensitive traits).
   - Verify full lifecycle end-to-end: multi-turn conversation → v2 L0 storage → PUE extraction & evidence evaluation → profile commit → relevant recall → natural user correction → immediate suppression/update in subsequent Chat & Live Voice turns.
-- [ ] **6.4 Final Release Verification Gate**
+- [x] **6.4 Final Release Verification Gate**
   - Run full `npx --yes tsx --test` across `src/memory/*.test.ts`, `src/pue/*.test.ts`, `src/server/*.test.ts`, `src/utils/*.test.ts`.
   - Pass `vite build`, `tsc --noEmit`, and Vercel `NodeNext` ESM verification (`api/*.ts`).
   - Run headless Chromium (`playwright-cli`) E2E verification across multi-turn Chat reload recall, Live Voice (including simulated Vercel `liveWs: false` ephemeral token path), and conversational correction persistence — confirming **zero UI drift**, zero leaked internal terminology, and zero console errors.

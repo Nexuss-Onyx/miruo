@@ -370,12 +370,19 @@ export function getClientPueSnapshot(): PueRepositorySnapshot {
   }
 }
 
-export function applyIncomingPueSnapshot(incoming: unknown): PueRepositorySnapshot | null {
+export function applyIncomingPueSnapshot(
+  incoming: unknown,
+  options?: { replace?: boolean },
+): PueRepositorySnapshot | null {
   if (!isValidPueSnapshot(incoming)) {
     return null;
   }
   try {
     const repo = getBrowserPueRepository();
+    if (options?.replace) {
+      repo.writeSnapshot(incoming);
+      return incoming;
+    }
     const merged = mergePueSnapshots(repo.readSnapshot(), incoming);
     repo.writeSnapshot(merged);
     return merged;
@@ -541,12 +548,15 @@ export async function syncClientMemoryInBackground(params: {
     const data = (await response.json()) as {
       memorySnapshot?: unknown;
       pueSnapshot?: unknown;
+      pueProfileDeleted?: boolean;
     };
     if (data?.memorySnapshot) {
       applyIncomingMemorySnapshot(data.memorySnapshot);
     }
     if (data?.pueSnapshot) {
-      applyIncomingPueSnapshot(data.pueSnapshot);
+      applyIncomingPueSnapshot(data.pueSnapshot, {
+        replace: Boolean(data.pueProfileDeleted),
+      });
     }
   } catch {
     // Background memory sync is strictly silent and non-blocking
