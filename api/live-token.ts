@@ -2,7 +2,7 @@ import {
   ApiHttpError,
   createMiruoLiveToken,
   type LiveTokenRequestBody,
-} from '../src/server/miruoApi';
+} from '../src/server/miruoApi.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

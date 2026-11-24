@@ -1,4 +1,4 @@
-import { ApiHttpError, createChatSseStream, type ChatRequestBody } from '../src/server/miruoApi';
+import { ApiHttpError, createChatSseStream, type ChatRequestBody } from '../src/server/miruoApi.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {

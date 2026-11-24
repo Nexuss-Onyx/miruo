@@ -76,6 +76,7 @@ export default function App() {
     isListening,
     audioLevel,
     interimText,
+    liveError,
     startSession: startLiveSession,
     endSession: endLiveSession,
     sendTextPrompt: sendLiveTextPrompt,
@@ -544,6 +545,7 @@ export default function App() {
                     audioLevel={audioLevel}
                     interimText={interimText}
                     lastAssistantText={lastLiveAssistantText}
+                    errorMessage={liveError}
                     compact={liveSurface === 'keyboard'}
                     onShowKeyboard={() => setLiveSurface('keyboard')}
                     onStopLive={handleExitLive}

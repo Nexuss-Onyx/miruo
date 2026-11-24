@@ -12,7 +12,7 @@ import {
   type ChatRequestBody,
   type LiveTokenRequestBody,
   type TranscribeRequestBody,
-} from './src/server/miruoApi.ts';
+} from './src/server/miruoApi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

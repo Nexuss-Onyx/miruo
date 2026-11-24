@@ -8,7 +8,7 @@ import {
   FRONTIER_TIER_MODELS,
   TieredRateAwareRouter,
   type TierModelConfig,
-} from '../../lucy-ai/src/lib/rateRouter';
+} from '../../lucy-ai/src/lib/rateRouter.js';
 
 export interface IncomingAttachment {
   mimeType: string;
@@ -161,7 +161,7 @@ export async function createChatSseStream(
     };
   });
 
-  const modelCandidates = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+  const modelCandidates = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
   let stream: AsyncIterable<{ text?: string }> | null = null;
   const delays = [350];
   let lastErr: unknown;
@@ -175,16 +175,25 @@ export async function createChatSseStream(
           contents,
           config: {
             systemInstruction,
+            abortSignal: AbortSignal.timeout(12000),
+            ...(modelName === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
           },
         });
         break;
       } catch (err) {
         lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        const isTimeout =
+          (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) ||
+          msg.toLowerCase().includes('aborted') ||
+          msg.toLowerCase().includes('timeout');
         if (attempt < delays.length && isTransientError(err)) {
           await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
           continue;
         }
-        if (isTransientError(err) && modelName !== modelCandidates[modelCandidates.length - 1]) {
+        if ((isTransientError(err) || isTimeout) && modelName !== modelCandidates[modelCandidates.length - 1]) {
           shouldTryFallback = true;
           break;
         }

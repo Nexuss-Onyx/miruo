@@ -29,6 +29,14 @@ interface UseLiveStreamOptions {
   onTurnMessage?: (role: 'user' | 'assistant', content: string) => void;
 }
 
+function createAudioContextWithFallback(preferredSampleRate: number): AudioContext {
+  try {
+    return new AudioContext({ sampleRate: preferredSampleRate });
+  } catch {
+    return new AudioContext();
+  }
+}
+
 export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const [liveState, setLiveState] = useState<LiveSessionState>('idle');
   const [micStatus, setMicStatus] = useState<MicStatus>('idle');
@@ -39,6 +47,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const [outputLevel, setOutputLevel] = useState(0);
   const [interimUserText, setInterimUserText] = useState('');
   const [interimAssistantText, setInterimAssistantText] = useState('');
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const onTurnMessageRef = useRef(onTurnMessage);
   onTurnMessageRef.current = onTurnMessage;
@@ -49,6 +58,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const isConnectingRef = useRef<boolean>(false);
   const awaitingTurnRef = useRef<boolean>(false);
   const receivedTurnOutputRef = useRef<boolean>(false);
+  const receivedAnyServerMessageRef = useRef<boolean>(false);
   const lastPendingTextRef = useRef<string | null>(null);
   const contextSummaryRef = useRef<string>('');
   const failedTierIdsRef = useRef<Set<string>>(new Set());
@@ -60,6 +70,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const outputAudioCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
   const nextStartTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const isMutedRef = useRef<boolean>(false);
@@ -85,7 +96,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const ensureOutputAudioContext = useCallback(() => {
     try {
       if (!outputAudioCtxRef.current || outputAudioCtxRef.current.state === 'closed') {
-        outputAudioCtxRef.current = new AudioContext({ sampleRate: 24000 });
+        outputAudioCtxRef.current = createAudioContextWithFallback(24000);
       }
       if (outputAudioCtxRef.current.state === 'suspended') {
         void outputAudioCtxRef.current.resume().catch(() => {});
@@ -118,6 +129,14 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       }
       processorRef.current.onaudioprocess = null;
       processorRef.current = null;
+    }
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      silentGainRef.current = null;
     }
     if (micStreamRef.current) {
       for (const track of micStreamRef.current.getTracks()) {
@@ -215,6 +234,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       lastPendingTextRef.current = null;
       awaitingTurnRef.current = false;
       receivedTurnOutputRef.current = false;
+      receivedAnyServerMessageRef.current = false;
       isConnectingRef.current = false;
       failoverInProgressRef.current = false;
       failoverCountRef.current = 0;
@@ -234,6 +254,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       setIsMuted(false);
       setMicStatus(nextMicStatus);
       setLiveState('idle');
+      setLiveError(null);
       interimUserRef.current = '';
       interimAssistantRef.current = '';
       setInterimUserText('');
@@ -242,7 +263,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
     [closeLiveSessionOnly, flushAssistantTranscript, flushUserTranscript, stopMicCapture, stopPlayback],
   );
 
-  const startMicPipeline = useCallback(async () => {
+  const startMicPipeline = useCallback(async (expectedGen?: number) => {
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -253,6 +274,11 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
     }
 
     try {
+      const inputCtx = createAudioContextWithFallback(16000);
+      if (inputCtx.state === 'suspended') {
+        void inputCtx.resume().catch(() => {});
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -260,19 +286,31 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
           autoGainControl: true,
         },
       });
+
+      if (typeof expectedGen === 'number' && expectedGen !== sessionGenerationRef.current) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        inputCtx.close().catch(() => {});
+        return false;
+      }
+
       micStreamRef.current = stream;
-      const inputCtx = new AudioContext({ sampleRate: 16000 });
       inputAudioCtxRef.current = inputCtx;
       if (inputCtx.state === 'suspended') {
-        await inputCtx.resume();
+        await inputCtx.resume().catch(() => {});
       }
 
       const source = inputCtx.createMediaStreamSource(stream);
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = inputCtx.createGain();
+      silentGain.gain.value = 0;
       processorRef.current = processor;
+      silentGainRef.current = silentGain;
 
       source.connect(processor);
-      processor.connect(inputCtx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(inputCtx.destination);
 
       processor.onaudioprocess = (event) => {
         if (isMutedRef.current) {
@@ -304,7 +342,6 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       setIsMicActive(true);
       setIsMuted(false);
       setMicStatus('listening');
-      setLiveState('listening');
       return true;
     } catch (err) {
       const name = err instanceof DOMException ? err.name : '';
@@ -341,6 +378,15 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
     }) => {
       const myGen = ++sessionGenerationRef.current;
       isConnectingRef.current = true;
+      setLiveError(null);
+
+      // Start mic acquisition immediately inside user gesture call stack when requested
+      const micPromise =
+        opts.withMic && !isMicActiveRef.current
+          ? startMicPipeline(myGen)
+          : Promise.resolve(isMicActiveRef.current);
+
+      let lastConnectError: string | null = null;
 
       for (let attempt = 0; attempt < FRONTIER_TIER_MODELS.length; attempt++) {
         if (myGen !== sessionGenerationRef.current) {
@@ -359,15 +405,27 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
             }),
           });
           if (!res.ok) {
-            throw new Error(`Token request failed (${res.status})`);
+            let errMsg = `Voice service unavailable (${res.status}).`;
+            try {
+              const errJson = (await res.json()) as { error?: string };
+              if (errJson.error) errMsg = errJson.error;
+            } catch {
+              // Keep status fallback
+            }
+            throw new Error(errMsg);
           }
           tokenData = (await res.json()) as LiveTokenPayload;
-        } catch {
+        } catch (err) {
           if (myGen === sessionGenerationRef.current) {
             isConnectingRef.current = false;
             isConnectedRef.current = false;
             setIsConnected(false);
             setLiveState('idle');
+            setLiveError(
+              err instanceof Error
+                ? err.message
+                : 'Unable to reach Miruo live voice right now.',
+            );
           }
           return;
         }
@@ -415,6 +473,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
             callbacks: {
               onmessage: (message: LiveServerMessage) => {
                 if (isClosingRef.current || myGen !== sessionGenerationRef.current) return;
+                receivedAnyServerMessageRef.current = true;
                 const content = message.serverContent;
                 if (!content) return;
 
@@ -488,21 +547,53 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
                   }
                 }
               },
-              onerror: () => {
+              onerror: (event: ErrorEvent) => {
                 if (isClosingRef.current || myGen !== sessionGenerationRef.current) return;
-                if (awaitingTurnRef.current && !receivedTurnOutputRef.current) {
-                  void attemptSilentFailover();
+                if (
+                  !receivedAnyServerMessageRef.current ||
+                  (awaitingTurnRef.current && !receivedTurnOutputRef.current)
+                ) {
+                  void attemptSilentFailover().then((didFailover) => {
+                    if (!didFailover && myGen === sessionGenerationRef.current) {
+                      isConnectingRef.current = false;
+                      isConnectedRef.current = false;
+                      setIsConnected(false);
+                      setLiveState('idle');
+                      setLiveError(event?.message || 'Unable to maintain live voice connection.');
+                    }
+                  });
                   return;
                 }
                 isConnectingRef.current = false;
                 isConnectedRef.current = false;
                 setIsConnected(false);
                 setLiveState('idle');
+                if (event?.message) {
+                  setLiveError(event.message);
+                }
               },
-              onclose: () => {
+              onclose: (event: CloseEvent) => {
                 if (isClosingRef.current || myGen !== sessionGenerationRef.current) return;
-                if (awaitingTurnRef.current && !receivedTurnOutputRef.current) {
-                  void attemptSilentFailover();
+                const abnormalClose = Boolean(event && event.code !== 1000 && event.code !== 1001);
+                if (
+                  (abnormalClose && !receivedAnyServerMessageRef.current) ||
+                  (awaitingTurnRef.current && !receivedTurnOutputRef.current)
+                ) {
+                  void attemptSilentFailover().then((didFailover) => {
+                    if (!didFailover && myGen === sessionGenerationRef.current) {
+                      flushUserTranscript();
+                      flushAssistantTranscript();
+                      sessionRef.current = null;
+                      isConnectingRef.current = false;
+                      isConnectedRef.current = false;
+                      setIsConnected(false);
+                      stopMicCapture();
+                      setLiveState('idle');
+                      if (abnormalClose) {
+                        setLiveError(event?.reason || `Live voice disconnected (${event.code}).`);
+                      }
+                    }
+                  });
                   return;
                 }
                 flushUserTranscript();
@@ -514,6 +605,9 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
                 stopMicCapture();
                 if (activeSourcesRef.current.size === 0) {
                   setLiveState('idle');
+                }
+                if (abnormalClose && event?.reason) {
+                  setLiveError(event.reason);
                 }
               },
             },
@@ -532,25 +626,28 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
           isConnectingRef.current = false;
           isConnectedRef.current = true;
           setIsConnected(true);
+          setLiveError(null);
 
           const queued = opts.replayText ?? pendingTextRef.current;
           pendingTextRef.current = null;
 
-          if (opts.withMic && !isMicActiveRef.current) {
-            const micOk = await startMicPipeline();
-            if (!micOk && !queued) {
-              setLiveState('idle');
-            }
-          } else if (!queued) {
-            setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
+          const micOk = await micPromise;
+          if (myGen !== sessionGenerationRef.current) {
+            return;
           }
 
           if (queued) {
             dispatchTextToSession(session, queued);
+          } else if (micOk && !isMutedRef.current) {
+            setLiveState('listening');
+          } else {
+            setLiveState('idle');
           }
           return;
-        } catch {
+        } catch (err) {
           failedTierIdsRef.current.add(tokenData.tierId);
+          lastConnectError =
+            err instanceof Error ? err.message : 'Unable to establish live voice session.';
         }
       }
 
@@ -559,6 +656,9 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
         isConnectedRef.current = false;
         setIsConnected(false);
         setLiveState('idle');
+        if (lastConnectError) {
+          setLiveError(lastConnectError);
+        }
       }
     },
     [
@@ -588,6 +688,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       withMicDesiredRef.current = options.withMic ?? true;
       contextSummaryRef.current = options.contextSummary ?? '';
       const requestedStep = options.cycleStep ?? cycleStepRef.current;
+      setLiveError(null);
       setLiveState('connecting');
 
       await connectLiveSession({
@@ -607,6 +708,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
 
       ensureOutputAudioContext();
       stopPlayback();
+      setLiveError(null);
       interimAssistantRef.current = '';
       setInterimAssistantText('');
       onTurnMessageRef.current?.('user', trimmed);
@@ -642,7 +744,10 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const toggleMic = useCallback(async () => {
     if (!isMicActiveRef.current) {
       if (sessionRef.current && isConnectedRef.current) {
-        await startMicPipeline();
+        const ok = await startMicPipeline();
+        if (ok && !isMutedRef.current) {
+          setLiveState('listening');
+        }
       } else {
         await startSession({ withMic: true, contextSummary: contextSummaryRef.current });
       }
@@ -679,6 +784,7 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
     isListening,
     audioLevel,
     interimText,
+    liveError,
     startSession,
     endSession,
     sendTextPrompt,

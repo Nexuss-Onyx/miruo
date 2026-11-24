@@ -11,6 +11,7 @@ interface LiveVoiceStageProps {
   audioLevel: number;
   interimText: string;
   lastAssistantText?: string;
+  errorMessage?: string | null;
   compact?: boolean;
   onShowKeyboard: () => void;
   onStopLive: () => void;
@@ -23,6 +24,7 @@ export function LiveVoiceStage({
   audioLevel,
   interimText,
   lastAssistantText = '',
+  errorMessage = null,
   compact = false,
   onShowKeyboard,
   onStopLive,
@@ -77,6 +79,7 @@ export function LiveVoiceStage({
 
   const caption =
     interimText.trim() ||
+    errorMessage?.trim() ||
     lastAssistantText.trim() ||
     (effectiveState === 'connecting'
       ? 'Connecting...'
@@ -92,7 +95,7 @@ export function LiveVoiceStage({
               ? 'Tap keyboard to type'
               : 'Listening...');
 
-  const isStatusPlaceholder = !interimText.trim() && !lastAssistantText.trim();
+  const isStatusPlaceholder = !interimText.trim() && !lastAssistantText.trim() && !errorMessage?.trim();
 
   return (
     <div
