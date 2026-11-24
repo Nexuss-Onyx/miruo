@@ -4,15 +4,35 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
+import {
+  GoogleGenAI,
+  InteractionStatus,
+  type LiveServerMessage,
+} from '@google/genai';
 import {
   ApiHttpError,
+  buildLiveConnectConfig,
+  buildMiruoSystemInstruction,
+  buildOrderedLiveModelCandidates,
   createChatSseStream,
   createMiruoLiveToken,
+  createServerGenAIClient,
+  discoverBidiLiveModels,
+  extractFriendlyGeminiError,
+  globalLiveRouter,
+  requireMiruoApiKey,
   transcribeMiruoAudio,
   type ChatRequestBody,
   type LiveTokenRequestBody,
   type TranscribeRequestBody,
 } from './src/server/miruoApi.js';
+import {
+  estimateAudioChunkTokens,
+  estimateTextTokens,
+  FRONTIER_TIER_MODELS,
+  type TierModelConfig,
+} from './lucy-ai/src/lib/rateRouter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,12 +42,52 @@ const isProduction =
   process.env.NODE_ENV === 'production' ||
   (fs.existsSync(path.resolve(__dirname, 'dist/index.html')) && process.env.NODE_ENV !== 'development');
 
+interface StartSessionPayload {
+  type: 'start';
+  cycleStep?: number;
+  contextSummary?: string;
+}
+
+interface CycleModelPayload {
+  type: 'cycle_model';
+  cycleStep?: number;
+  contextSummary?: string;
+}
+
+interface AudioPayload {
+  type: 'audio';
+  data: string;
+}
+
+interface TextPayload {
+  type: 'text';
+  text: string;
+  contextSummary?: string;
+}
+
+interface StopPayload {
+  type: 'stop';
+}
+
+type ClientWsMessage =
+  | StartSessionPayload
+  | CycleModelPayload
+  | AudioPayload
+  | TextPayload
+  | StopPayload;
+
+function sendSafe(ws: WebSocket, data: Record<string, unknown>) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(data));
+  }
+}
+
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, liveWs: true });
   });
 
   app.post('/api/chat', async (req, res) => {
@@ -96,7 +156,7 @@ async function createServer() {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (req, res, next) => {
-      if (req.path.startsWith('/api')) {
+      if (req.path.startsWith('/api') || req.path.startsWith('/live')) {
         return next();
       }
       res.sendFile(path.join(distDir, 'index.html'));
@@ -104,6 +164,405 @@ async function createServer() {
   }
 
   const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ server: httpServer, path: '/live' });
+
+  wss.on('connection', (clientWs) => {
+    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let activeTier: TierModelConfig | null = null;
+    let sessionPromise: Promise<void> | null = null;
+    let sessionGeneration = 0;
+    let isClosing = false;
+    let awaitingTurnResponse = false;
+    let receivedTurnOutput = false;
+    let receivedAnyMessage = false;
+    let lastPendingText: string | null = null;
+    let lastContextSummary = '';
+    let failoverInProgress = false;
+
+    const closeUpstream = () => {
+      sessionGeneration += 1;
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // Ignore teardown errors
+        }
+        liveSession = null;
+      }
+    };
+
+    const dispatchTextToSession = (
+      session: Awaited<ReturnType<GoogleGenAI['live']['connect']>>,
+      text: string,
+    ) => {
+      try {
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text }] }],
+          turnComplete: true,
+        });
+      } catch {
+        session.sendRealtimeInput({ text });
+      }
+    };
+
+    const connectWithFailover = async (
+      estimatedTokens: number,
+      excludeIds: Set<string> = new Set(),
+      replayText: string | null = null,
+      cycleStep = 0,
+      contextSummary = lastContextSummary,
+    ): Promise<void> => {
+      const apiKey = requireMiruoApiKey('Miruo live voice service is not configured yet.');
+      const ai = createServerGenAIClient(apiKey, 'v1beta');
+      const systemInstruction = buildMiruoSystemInstruction(contextSummary);
+      const discoveredBidiModels = await discoverBidiLiveModels(apiKey);
+      const candidates = buildOrderedLiveModelCandidates({
+        router: globalLiveRouter,
+        tiers: FRONTIER_TIER_MODELS,
+        discoveredBidiModels,
+        excludeIds,
+        cycleStep,
+      });
+
+      let lastError: unknown = null;
+
+      for (const candidate of candidates) {
+        const tier = candidate.tier;
+        globalLiveRouter.recordRequest(tier.id, estimatedTokens);
+
+        try {
+          const config = buildLiveConnectConfig(tier, systemInstruction);
+          const myGeneration = ++sessionGeneration;
+          receivedAnyMessage = false;
+
+          const connectedSession = await ai.live.connect({
+            model: candidate.modelName,
+            config,
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                if (isClosing || myGeneration !== sessionGeneration) return;
+                receivedAnyMessage = true;
+                const content = message.serverContent;
+                if (!content) return;
+
+                if (content.interrupted) {
+                  sendSafe(clientWs, { type: 'interrupted' });
+                }
+
+                if (content.interimInputTranscription?.text) {
+                  sendSafe(clientWs, {
+                    type: 'interim_input_transcript',
+                    text: content.interimInputTranscription.text,
+                  });
+                }
+
+                if (content.inputTranscription?.text) {
+                  globalLiveRouter.recordTokens(
+                    tier.id,
+                    estimateTextTokens(content.inputTranscription.text),
+                  );
+                  sendSafe(clientWs, {
+                    type: 'input_transcript',
+                    text: content.inputTranscription.text,
+                  });
+                }
+
+                if (content.outputTranscription?.text) {
+                  receivedTurnOutput = true;
+                  globalLiveRouter.recordTokens(
+                    tier.id,
+                    estimateTextTokens(content.outputTranscription.text),
+                  );
+                  sendSafe(clientWs, {
+                    type: 'output_transcript',
+                    text: content.outputTranscription.text,
+                  });
+                }
+
+                for (const part of content.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    receivedTurnOutput = true;
+                    globalLiveRouter.recordTokens(
+                      tier.id,
+                      estimateAudioChunkTokens(part.inlineData.data.length),
+                    );
+                    sendSafe(clientWs, {
+                      type: 'audio',
+                      data: part.inlineData.data,
+                    });
+                  }
+                  if (part.text) {
+                    receivedTurnOutput = true;
+                    globalLiveRouter.recordTokens(tier.id, estimateTextTokens(part.text));
+                    sendSafe(clientWs, {
+                      type: 'output_text',
+                      text: part.text,
+                    });
+                  }
+                }
+
+                if (content.interactionStatus) {
+                  sendSafe(clientWs, {
+                    type: 'interaction_status',
+                    status:
+                      content.interactionStatus === InteractionStatus.IN_PROGRESS
+                        ? 'in_progress'
+                        : 'idle',
+                  });
+                }
+
+                if (content.turnComplete) {
+                  awaitingTurnResponse = false;
+                  lastPendingText = null;
+                  sendSafe(clientWs, { type: 'turn_complete' });
+                }
+              },
+              onerror: async (errEvent) => {
+                if (isClosing || failoverInProgress || myGeneration !== sessionGeneration) return;
+                globalLiveRouter.markErrorCooldown(tier.id);
+                if (
+                  (!receivedAnyMessage || (awaitingTurnResponse && !receivedTurnOutput)) &&
+                  !failoverInProgress
+                ) {
+                  failoverInProgress = true;
+                  closeUpstream();
+                  try {
+                    await connectWithFailover(
+                      estimatedTokens,
+                      new Set([tier.id]),
+                      lastPendingText,
+                      0,
+                      lastContextSummary,
+                    );
+                  } catch (failErr) {
+                    sendSafe(clientWs, {
+                      type: 'error',
+                      message: extractFriendlyGeminiError(
+                        failErr ?? errEvent?.message ?? 'Miruo could not complete that response.',
+                      ),
+                    });
+                  } finally {
+                    failoverInProgress = false;
+                  }
+                } else {
+                  sendSafe(clientWs, {
+                    type: 'error',
+                    message:
+                      errEvent?.message || 'Miruo live voice connection was interrupted. Please try again.',
+                  });
+                }
+              },
+              onclose: async (closeEvent) => {
+                if (isClosing || failoverInProgress || myGeneration !== sessionGeneration) return;
+                const abnormalClose = Boolean(
+                  closeEvent && closeEvent.code !== 1000 && closeEvent.code !== 1001,
+                );
+                if (
+                  (abnormalClose && !receivedAnyMessage) ||
+                  (awaitingTurnResponse && !receivedTurnOutput)
+                ) {
+                  failoverInProgress = true;
+                  globalLiveRouter.markErrorCooldown(tier.id);
+                  liveSession = null;
+                  try {
+                    await connectWithFailover(
+                      estimatedTokens,
+                      new Set([tier.id]),
+                      lastPendingText,
+                      0,
+                      lastContextSummary,
+                    );
+                    return;
+                  } catch {
+                    // Fall through to closed notice
+                  } finally {
+                    failoverInProgress = false;
+                  }
+                }
+                sendSafe(clientWs, {
+                  type: 'closed',
+                  ...(abnormalClose && closeEvent?.reason ? { reason: closeEvent.reason } : {}),
+                });
+              },
+            },
+          });
+
+          liveSession = connectedSession;
+          activeTier = tier;
+          if (replayText) {
+            dispatchTextToSession(connectedSession, replayText);
+          }
+          return;
+        } catch (err) {
+          lastError = err;
+          globalLiveRouter.markErrorCooldown(tier.id);
+        }
+      }
+
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Miruo live voice is temporarily unavailable. Please try again.');
+    };
+
+    const ensureCapacityForTurn = async (estimatedTokens: number) => {
+      if (!activeTier || !liveSession) {
+        await connectWithFailover(estimatedTokens);
+        return;
+      }
+      if (!globalLiveRouter.canServe(activeTier, estimatedTokens)) {
+        const currentId = activeTier.id;
+        isClosing = true;
+        closeUpstream();
+        isClosing = false;
+        await connectWithFailover(estimatedTokens, new Set([currentId]));
+      }
+    };
+
+    clientWs.on('message', async (raw) => {
+      let msg: ClientWsMessage;
+      try {
+        msg = JSON.parse(raw.toString()) as ClientWsMessage;
+      } catch {
+        sendSafe(clientWs, { type: 'error', message: 'Invalid message format.' });
+        return;
+      }
+
+      if (msg.type === 'start') {
+        isClosing = true;
+        closeUpstream();
+        isClosing = false;
+        awaitingTurnResponse = false;
+        receivedTurnOutput = false;
+        lastPendingText = null;
+        lastContextSummary = typeof msg.contextSummary === 'string' ? msg.contextSummary : '';
+
+        const cycleStep = typeof msg.cycleStep === 'number' ? msg.cycleStep : 0;
+
+        const startOp = (async () => {
+          await connectWithFailover(400, new Set(), null, cycleStep, lastContextSummary);
+          sendSafe(clientWs, { type: 'ready' });
+        })();
+        sessionPromise = startOp;
+        try {
+          await startOp;
+        } catch (err) {
+          sendSafe(clientWs, {
+            type: 'error',
+            message: extractFriendlyGeminiError(err),
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'cycle_model') {
+        if (sessionPromise) {
+          await sessionPromise.catch(() => {});
+        }
+        const currentId = activeTier?.id ?? null;
+        const excludeIds = currentId ? new Set([currentId]) : new Set<string>();
+        if (typeof msg.contextSummary === 'string') {
+          lastContextSummary = msg.contextSummary;
+        }
+
+        isClosing = true;
+        closeUpstream();
+        isClosing = false;
+        awaitingTurnResponse = false;
+        receivedTurnOutput = false;
+        lastPendingText = null;
+
+        const switchOp = connectWithFailover(
+          400,
+          excludeIds,
+          null,
+          typeof msg.cycleStep === 'number' ? msg.cycleStep : 0,
+          lastContextSummary,
+        ).catch(() => {
+          // Silent failover under the hood
+        });
+        sessionPromise = switchOp;
+        await switchOp;
+        return;
+      }
+
+      if (msg.type === 'audio') {
+        if (sessionPromise) {
+          await sessionPromise.catch(() => {});
+        }
+        const tokens = estimateAudioChunkTokens(msg.data.length);
+        try {
+          await ensureCapacityForTurn(tokens);
+          if (!liveSession || !activeTier) return;
+          globalLiveRouter.recordTokens(activeTier.id, tokens);
+          liveSession.sendRealtimeInput({
+            audio: {
+              data: msg.data,
+              mimeType: 'audio/pcm;rate=16000',
+            },
+          });
+        } catch {
+          sendSafe(clientWs, {
+            type: 'error',
+            message: 'Unable to stream audio right now. Please try again.',
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'text') {
+        if (sessionPromise) {
+          await sessionPromise.catch(() => {});
+        }
+        const tokens = estimateTextTokens(msg.text);
+        awaitingTurnResponse = true;
+        receivedTurnOutput = false;
+        lastPendingText = msg.text;
+        if (typeof msg.contextSummary === 'string') {
+          lastContextSummary = msg.contextSummary;
+        }
+
+        try {
+          await ensureCapacityForTurn(tokens);
+          if (!liveSession || !activeTier) {
+            throw new Error('No active session');
+          }
+          globalLiveRouter.recordRequest(activeTier.id, tokens);
+          dispatchTextToSession(liveSession, msg.text);
+        } catch {
+          if (activeTier) {
+            globalLiveRouter.markErrorCooldown(activeTier.id);
+          }
+          try {
+            const exclude = activeTier ? new Set([activeTier.id]) : new Set<string>();
+            isClosing = true;
+            closeUpstream();
+            isClosing = false;
+            await connectWithFailover(tokens, exclude, msg.text, 0, lastContextSummary);
+          } catch (err) {
+            awaitingTurnResponse = false;
+            sendSafe(clientWs, {
+              type: 'error',
+              message: extractFriendlyGeminiError(err),
+            });
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'stop') {
+        isClosing = true;
+        awaitingTurnResponse = false;
+        closeUpstream();
+        isClosing = false;
+        sendSafe(clientWs, { type: 'closed' });
+      }
+    });
+
+    clientWs.on('close', () => {
+      isClosing = true;
+      closeUpstream();
+    });
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`MIRUO server listening on http://localhost:${PORT}`);

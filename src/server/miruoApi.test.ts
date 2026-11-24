@@ -4,8 +4,10 @@ import {
   ApiHttpError,
   MIRUO_SYSTEM_PROMPT,
   buildMiruoSystemInstruction,
+  buildOrderedLiveModelCandidates,
   extractFriendlyGeminiError,
 } from './miruoApi';
+import { FRONTIER_TIER_MODELS, TieredRateAwareRouter } from '../../lucy-ai/src/lib/rateRouter';
 
 test('buildMiruoSystemInstruction preserves prompt without summary', () => {
   assert.equal(buildMiruoSystemInstruction(), MIRUO_SYSTEM_PROMPT);
@@ -33,4 +35,40 @@ test('ApiHttpError stores status code and message', () => {
   const err = new ApiHttpError(503, 'Service unavailable');
   assert.equal(err.status, 503);
   assert.equal(err.message, 'Service unavailable');
+});
+
+test('buildOrderedLiveModelCandidates expands fallbackApiModel and respects excludeModels', () => {
+  const router = new TieredRateAwareRouter(FRONTIER_TIER_MODELS);
+  const all = buildOrderedLiveModelCandidates({ router, tiers: FRONTIER_TIER_MODELS });
+  const names = all.map((c) => c.modelName);
+
+  assert.equal(names[0], 'gemini-3.8-live');
+  assert.ok(names.includes('gemini-3.1-flash-live-preview'));
+  assert.ok(names.includes('gemini-2.5-flash-native-audio-preview-12-2025'));
+  assert.ok(names.includes('gemini-2.5-flash-preview-native-audio-dialog'));
+
+  const filtered = buildOrderedLiveModelCandidates({
+    router,
+    tiers: FRONTIER_TIER_MODELS,
+    excludeModels: new Set(['gemini-3.8-live', 'gemini-3.8-live-extended-thinking']),
+  });
+  assert.equal(filtered[0].modelName, 'gemini-3.1-flash-live-preview');
+});
+
+test('buildOrderedLiveModelCandidates prioritizes discovered bidiGenerateContent models while ignoring transcribe-only models', () => {
+  const router = new TieredRateAwareRouter(FRONTIER_TIER_MODELS);
+  const prioritized = buildOrderedLiveModelCandidates({
+    router,
+    tiers: FRONTIER_TIER_MODELS,
+    discoveredBidiModels: [
+      'models/gemini-3.5-transcribe-live',
+      'models/gemini-2.5-flash-native-audio-preview-12-2025',
+      'models/gemini-3.5-live-custom-dialog',
+    ],
+  });
+  const names = prioritized.map((c) => c.modelName);
+
+  assert.equal(names[0], 'gemini-2.5-flash-native-audio-preview-12-2025');
+  assert.equal(names[1], 'gemini-3.5-live-custom-dialog');
+  assert.ok(!names.includes('gemini-3.5-transcribe-live'));
 });
