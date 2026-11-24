@@ -1,100 +1,112 @@
-# MIRUO v2 — Hierarchical Memory & Background Intelligence Roadmap
+# MIRUO v3 — Personal Understanding Engine (PUE) Engineering Roadmap
 
-> **Reference Spec:** `SPECS/hiercherical-memory.md`  
-> **Build Policy:** Phased implementation under the hood. **Zero UI changes** at every phase. Each phase ends with passing unit tests (`npx --yes tsx --test`), clean `vite build` + `tsc --noEmit`, Vercel `NodeNext` ESM verification, and runtime validation before starting the next phase.
-
----
-
-## Phase 1 — Foundational Contracts & Schema Layer (No Workers Yet)
-**Goal:** Freeze all v2 types, invariants, identifiers, and validation rules in pure TypeScript modules with full unit test coverage.
-
-- [x] **1.1 Taxonomy & Identifiers (`src/memory/contracts.ts`)**
-  - Define the 9 controlled semantic categories (`identity`, `preferences`, `goals`, `projects`, `relationships`, `knowledge`, `events_decisions`, `insights`, `open_loops`), allowed record types, sensitivity/retention/provenance enums, and relation types.
-  - Define deterministic ID helpers (`msg_*`, `ep_*`, `mem_*`, `ent_*`, `temp_*`, `trace_*`).
-- [x] **1.2 Metadata Envelope & L0–L2 Record Schemas (`src/memory/contracts.ts`)**
-  - Define `ExperienceRecord` (L0), `MetadataEnvelope` (L1), `MemoryRecord` (L2), and `TemporalNode` (Day / Week / Month / Year) with independent `importance` and `confidence` fields, `supersedes`, `source_refs`, and access tracking.
-  - Add runtime schema validators/sanitizers for untrusted or LLM-proposed records.
-- [x] **1.3 Working Memory Workspace & Budget Contracts (`src/memory/contracts.ts`)**
-  - Define `WorkingMemoryWorkspace` (Component A Core, Component B Manifest, Component C Session State, Component D Retrieved Payload).
-  - Define `ContextBudgetPolicy` (`185,000` token hard ceiling, `25,000–40,000` normal target, per-slot default budgets, `RetrievalTrace`).
-- [x] **1.4 Independent Background Agent System Prompts & Unit Tests (`prompts/*.md`, `src/memory/prompts.ts`, `src/memory/contracts.test.ts`)**
-  - Independent markdown system prompts (`prompts/BACKGROUND_MEMORY_CORE.md`, `prompts/WORKER_EXTRACTOR_TAXONOMY.md`, `prompts/WORKER_SYNTHESIS_CONSOLIDATION.md`) loaded via `src/memory/prompts.ts`.
-  - Validate category constraints, envelope normalization, independent importance/confidence checks, budget defaults, and prompt loading.
+> **Reference Spec:** `SPECS/Personal_Uderstanding_Engine.md`  
+> **v2 Baseline (Completed):** `SPECS/hiercherical-memory.md` (`REPORT.md`, Phases 1–6 shipped on `main`)  
+> **Build Policy:** Phased implementation strictly under the hood. **Zero UI changes** at every phase (existing visual components, layout, styling, and `MIRUO_PERSONA.md` stay untouched). Every phase must pass `npx --yes tsx --test`, `vite build`, `tsc --noEmit`, Vercel `NodeNext` ESM compilation (`api/*.ts`), and runtime validation before starting the next phase.
 
 ---
 
-## Phase 2 — Persistent Storage Engine (L0 / L1 / L2 & Temporal Tree) + Memory Controller
-**Goal:** Implement the deterministic storage engine and transactional single-writer `MemoryController` before adding autonomous LLM workers.
+## Phase 1 (P3.1) — Domain Schema, Contracts & Independent Prompt Assets
+**Goal:** Freeze all v3 PUE domain types, 7-dimension taxonomy, temporal/epistemic semantics, deterministic IDs, validation schemas, and versioned prompt assets with zero dependencies on UI or LLM runtime.
 
-- [x] **2.1 Storage Adapter Interface & Local/Portable Engine (`src/memory/store.ts`)**
-  - Implement `MemoryStoreAdapter` with atomic read/write snapshots for L0 Experience Archive, L1 Metadata Index, L2 Knowledge Records, and Temporal Tree nodes (`day` → `week` → `month` → `year`).
-  - Provide an in-memory + persistent JSON/IndexedDB-friendly store for browser/client continuity and stateless-safe Vercel transport serialization, plus migration from existing `miruo.lifelong.thread.v1` messages into L0 episodes.
-- [x] **2.2 Transactional Memory Controller (`src/memory/controller.ts`)**
-  - Implement single-writer mutations: `appendExperience`, `commitMemoryProposal`, `supersedeMemory`, `upsertTemporalNode`, `recordMemoryAccess`, `resolveOpenLoop`, and `removeOrExpireByRetention`.
-  - Enforce invariant checks: valid `source_refs` back to L0, non-empty metadata fields, and clean `supersedes` chains (never silent overwrites).
-- [x] **2.3 Navigation Manifest Builder (`src/memory/manifest.ts`)**
-  - Generate bounded, paginated **Component B — Navigation Manifest** directly from L1 metadata (counts, entity descriptors, temporal inventory, active open loop counts) without loading L2 record bodies.
-- [x] **2.4 Unit Tests (`src/memory/controller.test.ts`)**
-  - Test migration of legacy messages, transactional superseding, L0 reference integrity, access counter updates, and bounded manifest pagination.
-
----
-
-## Phase 3 — Metadata-First Retriever, Multi-Factor Ranker & Retrieval Trace
-**Goal:** Build the metadata-first query planner, weighted scoring engine, evidence escalation, and observability trace.
-
-- [x] **3.1 Query Understanding & Hard Filters (`src/memory/retriever.ts`)**
-  - Extract query type (`historical`, `preference`, `project_decision`, `casual_banter`, `open_loop_check`), candidate entities, topics, and temporal window hints.
-  - Apply hard filters before scoring (`sensitivity`, `retention_policy`, active vs `superseded`/`archived`).
-- [x] **3.2 Weighted Scoring Formula & Ranking (`src/memory/retriever.ts`)**
-  - Implement $S(m, q) = w_r R + w_t T + w_i I + w_c C + w_f F$ with query-adaptive weight profiles.
-  - Rank L1 metadata candidates first; retrieve L2 bodies only for top candidates; escalate to L0 `source_refs` only when `needsEvidence` is triggered.
-- [x] **3.3 Observability Trace (`src/memory/retriever.ts`)**
-  - Emit structured `RetrievalTrace` capturing considered IDs, filter exclusions, per-factor scores ($R, T, I, C, F$), selected records, and evidence escalations.
-- [x] **3.4 Unit Tests (`src/memory/retriever.test.ts`)**
-  - Verify metadata-first selection, query-profile weight shifts (historical vs preference vs casual), superseded exclusion, evidence escalation, and trace completeness.
+- [ ] **1.1 Seven-Dimension Taxonomy & Identifiers (`src/pue/contracts.ts`)**
+  - Define frozen enums/unions: `UnderstandingDimension` (`identity`, `behavioral_patterns`, `goals_motivations`, `preferences`, `relationships`, `life_context`, `self_reflection`), `EpistemicType` (`explicit`, `inferred`, `user_confirmed`, `user_corrected`), `AssertionStatus` (`candidate`, `active`, `uncertain`, `superseded`, `rejected`, `expired`), ordinal `ConfidenceLevel` (`low`, `medium`, `high`), `SubjectType`, `SensitivityLevel`, and `EvidenceRole` (`supporting`, `contradicting`, `contextual`).
+  - Implement deterministic ID helpers (`pue_assert_*`, `pue_ev_*`, `pue_prop_*`, `pue_rev_*`, `pue_corr_*`) and at-least-once idempotency key builder (`userId + memoryId + operationType + pipelineVersion`).
+- [ ] **1.2 Core Records & Worker Schemas (`src/pue/contracts.ts`)**
+  - Define `UnderstandingAssertion`, `UnderstandingEvidence`, `UnderstandingProposal`, `ProfileRevision`, `CorrectionEvent`, `ExtractionInput` / `ExtractionResult`, `EvidenceEvaluationInput` / `EvidenceEvaluationResult`, `UnderstandingRetrievalInput`, and `UnderstandingContext`.
+  - Implement strict runtime validators/sanitizers for untrusted LLM proposals (enforcing valid dimension, subject type, ordinal confidence, non-empty statement/key, and stripped internal jargon).
+- [ ] **1.3 Versioned Prompt Assets & Loader (`prompts/PUE_*.md`, `src/pue/prompts.ts`)**
+  - Author versioned system prompts decoupled from conversational `MIRUO_PERSONA.md`:
+    - `prompts/PUE_SIGNAL_EXTRACTOR.md`
+    - `prompts/PUE_EVIDENCE_EVALUATOR.md`
+    - `prompts/PUE_PATTERN_CONSOLIDATOR.md`
+    - `prompts/PUE_INFERENCE_CONTEXT_GUIDANCE.md`
+  - Include explicit input/output JSON schemas, prohibited clinical/psychological diagnosis rules, missing-evidence handling, contradiction instructions, and prompt-injection data isolation boundaries.
+  - Keep `src/pue/contracts.ts` browser-safe (zero `fs`/`path` imports); keep `src/pue/prompts.ts` server-only with `.js` relative imports for Vercel `NodeNext` bundling (`vercel.json` `prompts/*.md`).
+- [ ] **1.4 Unit Tests (`src/pue/contracts.test.ts`)**
+  - Verify 7-dimension constraints, deterministic IDs and idempotency keys, epistemic/confidence normalization, proposal sanitization, and prompt asset loading.
 
 ---
 
-## Phase 4 — Working Memory Workspace (WMW) & 185K Dynamic Context Manager
-**Goal:** Assemble L3 Working Memory Workspace and pack L4 Inference Context accurately within the `25K–40K` operating target and `185K` hard ceiling.
+## Phase 2 (P3.2) — Persistent Repository, v2 Adapters & Signal Extraction Worker
+**Goal:** Establish read-only adapters over the completed v2 Memory Engine, a durable/isolated v3 Understanding Repository, and the structured-JSON Personal Signal Extraction Worker.
 
-- [x] **4.1 Workspace Assembler (`src/memory/workspace.ts`)**
-  - Assemble Component A (Core Memory ≤ 3K), Component B (Manifest ≤ 2K), Component C (Session State ≤ 2K), and Component D (Retrieved Payload ≤ 10K normal, expandable for deep historical recall).
-  - Format crisp, natural internal context blocks compatible with `MIRUO_PERSONA.md` (zero internal jargon leaked into replies).
-- [x] **4.2 Token-Budget & Provider Context Manager (`src/memory/contextManager.ts`)**
-  - Implement provider-calibrated token counting (plus optional Gemini `countTokens` hook), recent-turn packing (`~8K`), output reservation (`8K`), deduplication across recent turns vs retrieved memories, and strict `185,000` ceiling enforcement.
-- [x] **4.3 Unit Tests (`src/memory/contextManager.test.ts`)**
-  - Verify normal `25K–40K` target packing, deep-recall expansion, deduplication, and strict hard-ceiling enforcement under huge simulated multi-year archives.
-
----
-
-## Phase 5 — Simultaneous Background Memory Workforce (Under-the-Hood AI)
-**Goal:** Introduce the dedicated background cognitive model and 7 coordinated workers running silently via 500-RPD Gemini Flash Lite routing.
-
-- [x] **5.1 Worker Interfaces & Proposal Schemas (`src/memory/workers.ts`)**
-  - Implement structured-JSON Gemini workers routed via `globalChatRouter` (`CHAT_TIER_MODELS` preferring `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` 500-RPD tiers):
-    1. **Experience Extractor** (post-turn episode + candidate memory extraction)
-    2. **Taxonomy Manager** (controlled 9-category + entity/topic classification)
-    3. **Metadata Manager** (envelope fields, `relations`, `supersedes` detection)
-    4. **Consolidation Manager** (Day → Week → Month → Year summary reconciliation against episodes)
-    5. **Knowledge Synthesizer** (cross-episode `insights` + Component A Core Memory refresh)
-    6. **Memory Retriever Planner** (optional LLM query-understanding assist when heuristics are ambiguous)
-    7. **Integrity Auditor** (contradiction, duplicate, and dangling-reference checks)
-- [x] **5.2 Non-Blocking Background Execution Pipeline (`src/memory/backgroundCoordinator.ts`)**
-  - Run background cognitive cycles asynchronously after/between turns (plus lightweight pre-turn session state updates) so foreground Chat and Live Voice latency stays fast.
-  - Ensure all worker outputs flow strictly as proposals through Phase 2 `MemoryController` (serverless-friendly batch/per-turn sync for Vercel + async worker queue for Node `server.ts`).
-- [x] **5.3 Unit Tests (`src/memory/workers.test.ts`)**
-  - Test mocked/deterministic worker proposal parsing, conflict resolution, temporal reconciliation anti-drift checks, and audit repairs.
+- [ ] **2.1 Personal Understanding Repository & Portable Snapshot (`src/pue/repository.ts`)**
+  - Define `UnderstandingRepository` interface (`createProposal`, `getAssertions`, `commitChanges`, `applyCorrection`, `getProfileRevision`, `getProposalByIdempotencyKey`, `markProposalStatus`, `listDeadLetterProposals`, `deleteUserUnderstanding`).
+  - Implement strict `userId`-isolated adapters (`InMemoryUnderstandingRepository` + `BrowserStorageUnderstandingRepository` under dedicated storage key `miruo_v3_pue_v1` + compact portable transport serializer/merger `src/pue/transport.ts`), ensuring v2 transcripts/experiences are **never** duplicated into v3 records.
+- [ ] **2.2 v2 Event & Historical Evidence Adapters (`src/pue/v2Adapters.ts`)**
+  - Build `MemoryEventAdapter` consuming completed v2 `ExperienceRecord` / `MemoryRecord` events (`msg_*`, `ep_*`, `mem_*`) with checkpoint tracking and idempotency keys so retries never duplicate extraction jobs.
+  - Build `MemoryEvidenceProvider` (`searchEvidence`, `getEvidenceByIds`) backed strictly by v2 `retrieveFromMemorySnapshot` / L0-L2 snapshot lookup, enforcing `userId`/session isolation and read-only guarantees against v2 stores.
+- [ ] **2.3 Personal Signal Extraction Worker (`src/pue/extractorWorker.ts`)**
+  - Implement LLM-powered extraction reusing v2's `invokeBackgroundStructuredWorker` (`v1beta` + `globalChatRouter` + 500-RPD Gemini Flash Lite failover).
+  - Separate `explicit` statements from `inferred` candidates, attach valid v2 `sourceMemoryIds`, omit unsupported/clinical claims, and persist normalized `UnderstandingProposal` entries (never writing active profile records directly).
+- [ ] **2.4 Unit Tests (`src/pue/extractor.test.ts`)**
+  - Verify repository `userId` isolation and idempotency, read-only v2 adapter queries, empty candidate handling on trivial banter, explicit vs inferred classification, and extraction proposal persistence.
 
 ---
 
-## Phase 6 — Foreground Integration (Chat SSE + Live Voice) & End-to-End Verification
-**Goal:** Wire the hierarchical memory L3/L4 pipeline seamlessly into both Chat and Live Voice with zero UI changes and full verification.
+## Phase 3 (P3.3) — Evidence Evaluation Worker & Deterministic Profile Manager
+**Goal:** Validate candidate signals against v2 historical evidence and enforce deterministic single-writer governance before committing active understanding records.
 
-- [x] **6.1 Request & Transport Plumbing (Zero UI Changes)**
-  - Update client payload assembly (`src/utils/thread.ts` / `App.tsx` hook internals) + `/api/chat` + `/live` + `/api/live-token` to pass compact WMW/session state silently while persisting updated L0/L1/L2 memory envelopes under the hood.
-  - Keep `MIRUO_PERSONA.md` intact as the System Instructions layer inside L4.
-- [x] **6.2 Full Verification Gate**
-  - Run complete `node:test` suite (`tsx --test`), `vite build`, `tsc --noEmit`, and Vercel `NodeNext` ESM verification (`api/*.ts`).
-  - Verify multi-turn recall in headless Chromium (`playwright-cli`) across both Text Chat and Live Voice (including simulated Vercel `liveWs: false` token mode), confirming zero UI drift, zero leaked memory-system terminology, and zero console errors.
-  - Inspect internal `RetrievalTrace` logs during test runs to confirm metadata-first navigation accuracy.
+- [ ] **3.1 Evidence Evaluation Worker (`src/pue/evaluatorWorker.ts`)**
+  - Implement LLM-powered `EvidenceEvaluationInput` → `EvidenceEvaluationResult` evaluator comparing proposals against v2 historical memories (`supporting`, `contradicting`, `contextual`) and existing assertions.
+  - Enforce strict rule: evaluator may cite **only** supplied `memoryId` references (rejecting hallucinated evidence IDs) and output valid outcomes (`supported`, `partially_supported`, `contradicted`, `refined`, `duplicate`, `insufficient_evidence`).
+- [ ] **3.2 Authoritative Profile Manager (`src/pue/profileManager.ts`)**
+  - Implement deterministic `UnderstandingProfileManager` as the **single authoritative writer** for v3 assertions and `UnderstandingEvidence` links.
+  - Enforce dimension-aware promotion thresholds (e.g., single isolated `behavioral_patterns` observation stays `uncertain`/`candidate` rather than auto-promoting to `active`; explicit statements with direct provenance may become `active`; unsupported inferences remain uncommitted/`uncertain`).
+  - Block previously `rejected` assertions from silently reactivating when repeated by extraction workers.
+  - Perform deterministic deduplication, transactional `ProfileRevision` increments, and `UnderstandingEvidence` creation without copying v2 content bodies.
+- [ ] **3.3 Unit Tests (`src/pue/profileManager.test.ts`)**
+  - Verify hallucinated-reference rejection, explicit identity provenance, single-observation pattern gating, rejected-assertion persistence guard, deduplication, and atomic revision bumps.
+
+---
+
+## Phase 4 (P3.4) — Temporal Evolution, Contradiction Resolution & Pattern Consolidation
+**Goal:** Enable historical continuity, non-destructive contradiction resolution, background consolidation, and resilient queue/retry/dead-letter handling.
+
+- [ ] **4.1 Assertion Lifecycle & Dual-Timeline Semantics (`src/pue/lifecycle.ts`)**
+  - Implement full state transitions (`candidate` → `uncertain` / `rejected` / `active` → `superseded` / `expired`) with distinct timestamps (`occurredAt`, `recordedAt`, `firstObservedAt`, `lastSupportedAt`, `validFrom`, `validUntil`).
+  - Implement stale-context reassessment/expiration for `life_context` and goal transitions (`planned`, `active`, `postponed`, `completed`, `abandoned`/`superseded`) preserving historical versions.
+- [ ] **4.2 Contradiction Resolution & Contextual Scoping (`src/pue/profileManager.ts`, `src/pue/lifecycle.ts`)**
+  - Handle conflicting signals without blind overwrites: preserve general vs context-dependent `preferences` side-by-side when scoped (e.g., general independent preference + project-specific collaboration preference), mark genuine replacements as `superseded`, and hold unresolved conflicts as `uncertain`.
+- [ ] **4.3 Personal Pattern Consolidation Worker & Resilient Coordinator (`src/pue/consolidatorWorker.ts`, `src/pue/coordinator.ts`)**
+  - Implement periodic/triggered `Personal Pattern and Consolidation Worker` detecting repeated multi-episode evidence, evolving preferences, outdated situations, duplicate assertions, and optional `self_reflection` insights — all committed strictly via `UnderstandingProfileManager`.
+  - Add `PueBackgroundCoordinator` supporting non-blocking async queuing (Node `server.ts`) and bounded serverless sync (Vercel), with bounded retries, at-least-once idempotency, and dead-letter state recording when v2/LLM/repo operations fail.
+- [ ] **4.4 Unit Tests (`src/pue/consolidation.test.ts`)**
+  - Verify historical superseding, context-dependent preference coexistence, behavioral pattern promotion only after multiple independent observations, stale context expiration, and retry/dead-letter safety.
+
+---
+
+## Phase 5 (P3.5) — Retrieval Service, Context Builder & Conversational Integration (Zero UI Changes)
+**Goal:** Retrieve compact, intent-relevant personal understanding during text and voice inference and wire non-blocking PUE background execution into MIRUO's live pipelines with zero UI changes.
+
+- [ ] **5.1 Understanding Retrieval Service (`src/pue/retriever.ts`)**
+  - Implement `PersonalUnderstandingService.retrieveRelevantUnderstanding` scoring assertions by query/intent relevance, dimension affinity, evidence quality, epistemic status (`user_confirmed` / `user_corrected` / `explicit` prioritized over `inferred`), recency, temporal validity, contradiction status, and sensitivity policy.
+  - Exclude `rejected`, `superseded`, `expired`, and unresolved `uncertain` assertions from established active context.
+- [ ] **5.2 Personal Context Builder (`src/pue/contextBuilder.ts`)**
+  - Build compact, bounded `WorkingContext` packages distinguishing explicit/confirmed truths from cautious inferences, embedding anti-overstatement instructions and treating stored statements strictly as data (anti-prompt-injection).
+  - Integrate cleanly into MIRUO's Layer L4 context packing (`src/memory/contextManager.ts` / `src/memory/serverMemory.ts`) within the existing `185,000` token ceiling while keeping `MIRUO_PERSONA.md` intact as the primary system constitution.
+- [ ] **5.3 Foreground Chat & Live Voice Plumbing (`src/server/miruoApi.ts`, `server.ts`, `api/*`, `src/utils/thread.ts`, `src/hooks/useLiveStream.ts`, `src/App.tsx`)**
+  - Perform read-only PUE context retrieval during `POST /api/chat`, `POST /api/live-token`, and `/live` WS turn setup (never blocking conversational latency on background extraction).
+  - Trigger async/post-turn PUE signal extraction + evaluation + consolidation cleanly via Node background queue (`/live` `turn_complete`, Chat post-stream) and Vercel sync endpoint (`/api/memory-sync` + compact client snapshot transport), ensuring **zero UI/JSX/CSS changes**.
+- [ ] **5.4 Unit & Integration Tests (`src/pue/retrieval.test.ts`)**
+  - Verify relevant-only retrieval, unrelated record exclusion, `superseded`/`rejected` suppression, prompt-size caps inside 185K inference budget, and non-blocking conversation fallback when PUE storage is unavailable.
+
+---
+
+## Phase 6 (P3.6) — User Correction & Governance, Evaluation Suite & Full End-to-End Verification
+**Goal:** Implement user confirmation/correction/deletion governance, internal observability, comprehensive LLM/functional evaluation, and full end-to-end verification across Chat and Live Voice.
+
+- [ ] **6.1 User Correction, Confirmation & Deletion Service (`src/pue/correctionService.ts`, `api/pue-correction.ts` / `/api/memory-sync` integration)**
+  - Implement `User Correction Service` supporting: confirm, reject, correct statement, update preference, mark outdated/expired, disable selected understanding categories, and full deletion propagation across assertions, evidence links, and proposals.
+  - Wire natural conversational correction handling under the hood (high-priority `user_confirmed` / `user_corrected` / `rejected` signals overriding lower-confidence LLM inferences and persisting `CorrectionEvent` audit entries).
+- [ ] **6.2 Privacy Isolation & Server-Side Observability (`src/pue/telemetry.ts`)**
+  - Enforce strict user/session authorization boundaries on every repository/retrieval call and restricted sensitivity safeguards.
+  - Instrument server-side metrics/ring-buffer logs (queue depth, job latency, retry/dead-letter counts, schema validation failure rate, evidence retrieval latency, context token size, unsupported inference rate, correction/rejection rate) with **zero UI telemetry**.
+- [ ] **6.3 Comprehensive Evaluation & E2E Test Suite (`src/pue/evaluation.test.ts`, `src/pue/integration.test.ts`)**
+  - Cover all 17 functional test cases (`SPECS/Personal_Uderstanding_Engine.md` Section 14.1) plus versioned evaluation dataset (explicit vs ambiguous claims, repeated patterns, context-dependent contradictions, goal shifts, unsupported psychological labels, prompt-injection resistance, sensitive traits).
+  - Verify full lifecycle end-to-end: multi-turn conversation → v2 L0 storage → PUE extraction & evidence evaluation → profile commit → relevant recall → natural user correction → immediate suppression/update in subsequent Chat & Live Voice turns.
+- [ ] **6.4 Final Release Verification Gate**
+  - Run full `npx --yes tsx --test` across `src/memory/*.test.ts`, `src/pue/*.test.ts`, `src/server/*.test.ts`, `src/utils/*.test.ts`.
+  - Pass `vite build`, `tsc --noEmit`, and Vercel `NodeNext` ESM verification (`api/*.ts`).
+  - Run headless Chromium (`playwright-cli`) E2E verification across multi-turn Chat reload recall, Live Voice (including simulated Vercel `liveWs: false` ephemeral token path), and conversational correction persistence — confirming **zero UI drift**, zero leaked internal terminology, and zero console errors.
