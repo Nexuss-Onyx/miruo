@@ -8,17 +8,18 @@
 ## Phase 1 — Foundational Contracts & Schema Layer (No Workers Yet)
 **Goal:** Freeze all v2 types, invariants, identifiers, and validation rules in pure TypeScript modules with full unit test coverage.
 
-- [ ] **1.1 Taxonomy & Identifiers (`src/memory/contracts.ts`)**
+- [x] **1.1 Taxonomy & Identifiers (`src/memory/contracts.ts`)**
   - Define the 9 controlled semantic categories (`identity`, `preferences`, `goals`, `projects`, `relationships`, `knowledge`, `events_decisions`, `insights`, `open_loops`), allowed record types, sensitivity/retention/provenance enums, and relation types.
   - Define deterministic ID helpers (`msg_*`, `ep_*`, `mem_*`, `ent_*`, `temp_*`, `trace_*`).
-- [ ] **1.2 Metadata Envelope & L0–L2 Record Schemas (`src/memory/contracts.ts`)**
+- [x] **1.2 Metadata Envelope & L0–L2 Record Schemas (`src/memory/contracts.ts`)**
   - Define `ExperienceRecord` (L0), `MetadataEnvelope` (L1), `MemoryRecord` (L2), and `TemporalNode` (Day / Week / Month / Year) with independent `importance` and `confidence` fields, `supersedes`, `source_refs`, and access tracking.
   - Add runtime schema validators/sanitizers for untrusted or LLM-proposed records.
-- [ ] **1.3 Working Memory Workspace & Budget Contracts (`src/memory/contracts.ts`)**
+- [x] **1.3 Working Memory Workspace & Budget Contracts (`src/memory/contracts.ts`)**
   - Define `WorkingMemoryWorkspace` (Component A Core, Component B Manifest, Component C Session State, Component D Retrieved Payload).
   - Define `ContextBudgetPolicy` (`185,000` token hard ceiling, `25,000–40,000` normal target, per-slot default budgets, `RetrievalTrace`).
-- [ ] **1.4 Unit Tests (`src/memory/contracts.test.ts`)**
-  - Validate category constraints, envelope normalization, independent importance/confidence checks, and budget defaults.
+- [x] **1.4 Independent Background Agent System Prompts & Unit Tests (`prompts/*.md`, `src/memory/prompts.ts`, `src/memory/contracts.test.ts`)**
+  - Independent markdown system prompts (`prompts/BACKGROUND_MEMORY_CORE.md`, `prompts/WORKER_EXTRACTOR_TAXONOMY.md`, `prompts/WORKER_SYNTHESIS_CONSOLIDATION.md`) loaded via `src/memory/prompts.ts`.
+  - Validate category constraints, envelope normalization, independent importance/confidence checks, budget defaults, and prompt loading.
 
 ---
 

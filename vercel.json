@@ -5,7 +5,7 @@
   "functions": {
     "api/*.ts": {
       "maxDuration": 60,
-      "includeFiles": "MIRUO_PERSONA.md"
+      "includeFiles": "{MIRUO_PERSONA.md,prompts/*.md}"
     }
   },
   "rewrites": [
