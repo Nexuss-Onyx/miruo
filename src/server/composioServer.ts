@@ -213,6 +213,11 @@ type ComposioInstance = Composio<GoogleProvider>;
 type ComposioSession = Awaited<ReturnType<ComposioInstance['sessions']['create']>>;
 
 const browseSessionCache = new Map<string, { session: ComposioSession; createdAt: number }>();
+const agentToolSessionCache = new Map<
+  string,
+  { toolSession: AgentToolSession; createdAt: number }
+>();
+const AGENT_SESSION_TTL_MS = 5 * 60 * 1000;
 
 let sharedComposioClient: ComposioInstance | null = null;
 let sharedComposioKey: string | null = null;
@@ -239,8 +244,22 @@ export function getComposioClient(): ComposioInstance {
     });
     sharedComposioKey = apiKey;
     browseSessionCache.clear();
+    agentToolSessionCache.clear();
   }
   return sharedComposioClient;
+}
+
+function invalidateUserSessionCaches(userId: string): void {
+  for (const key of browseSessionCache.keys()) {
+    if (key.startsWith(`${userId}::`)) {
+      browseSessionCache.delete(key);
+    }
+  }
+  for (const key of agentToolSessionCache.keys()) {
+    if (key.startsWith(`${userId}::`)) {
+      agentToolSessionCache.delete(key);
+    }
+  }
 }
 
 export function normalizeUserId(raw: unknown): string | null {
@@ -732,8 +751,8 @@ export async function initiateConnectorAuth(params: {
     callbackUrl,
   });
 
-  // Invalidate cached browse session so subsequent toolkits() fetches reflect the new link
-  browseSessionCache.delete(`${params.userId}::${params.origin}`);
+  // Invalidate cached sessions so subsequent fetches/tool calls reflect the new link
+  invalidateUserSessionCaches(params.userId);
 
   return {
     toolkitSlug: params.toolkitSlug,
@@ -751,7 +770,7 @@ export async function checkConnectorStatus(params: {
   connectedAccountId: string | null;
   status: string | null;
 }> {
-  browseSessionCache.delete(`${params.userId}::${params.origin}`);
+  invalidateUserSessionCaches(params.userId);
   const session = await getBrowseSession(params.userId, params.origin);
   const res = await session.toolkits({
     toolkits: [params.toolkitSlug],
@@ -783,11 +802,7 @@ export async function disconnectConnector(params: {
   }
 
   await composio.connectedAccounts.delete(params.connectionId);
-  for (const key of browseSessionCache.keys()) {
-    if (key.startsWith(`${params.userId}::`)) {
-      browseSessionCache.delete(key);
-    }
-  }
+  invalidateUserSessionCaches(params.userId);
   return true;
 }
 
@@ -805,12 +820,19 @@ export async function createAgentToolSession(params: {
     return null;
   }
 
+  const normalizedToolkits = [...params.enabledToolkits].sort();
+  const cacheKey = `${params.userId}::${params.origin}::${normalizedToolkits.join(',')}`;
+  const cached = agentToolSessionCache.get(cacheKey);
+  if (cached && Date.now() - cached.createdAt < AGENT_SESSION_TTL_MS) {
+    return cached.toolSession;
+  }
+
   const composio = getComposioClient();
   const callbackUrl = `${params.origin}/api/composio/callback?userId=${encodeURIComponent(params.userId)}`;
 
   const session = await composio.sessions.create(params.userId, {
     toolkits: {
-      enable: params.enabledToolkits,
+      enable: normalizedToolkits,
     },
     manageConnections: {
       enable: true,
@@ -820,7 +842,7 @@ export async function createAgentToolSession(params: {
 
   const wrappedTools = (await session.tools()) as unknown as FunctionDeclaration[];
 
-  return {
+  const toolSession: AgentToolSession = {
     tools: wrappedTools,
     executeToolCall: async (fnCall) => {
       return composio.provider.executeToolCall(session, {
@@ -829,4 +851,7 @@ export async function createAgentToolSession(params: {
       });
     },
   };
+
+  agentToolSessionCache.set(cacheKey, { toolSession, createdAt: Date.now() });
+  return toolSession;
 }

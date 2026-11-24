@@ -2,11 +2,14 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  Behavior,
+  FunctionResponseScheduling,
   GoogleGenAI,
   Modality,
   ThinkingLevel,
   type Content,
   type FunctionCall,
+  type FunctionDeclaration,
   type LiveConnectConfig,
   type Part,
 } from '@google/genai';
@@ -76,6 +79,34 @@ export interface LiveTokenRequestBody {
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
   queryText?: string;
+  messages?: IncomingMessage[];
+  userId?: unknown;
+  enabledToolkits?: unknown;
+  clientOrigin?: unknown;
+}
+
+export interface LiveToolCallInput {
+  id?: string;
+  name: string;
+  args?: Record<string, unknown>;
+}
+
+export interface LiveToolRequestBody {
+  userId?: unknown;
+  enabledToolkits?: unknown;
+  clientOrigin?: unknown;
+  calls?: LiveToolCallInput[];
+  nonBlocking?: boolean;
+}
+
+export interface LiveToolResponsePayload {
+  functionResponses: Array<{
+    id?: string;
+    name: string;
+    response: { result: unknown };
+    scheduling?: FunctionResponseScheduling;
+  }>;
+  authUrls: string[];
 }
 
 export interface MemorySyncRequestBody {
@@ -108,6 +139,8 @@ export interface LiveTokenResponse {
   apiVersion: 'v1alpha';
   expiresAt: string;
   candidateCount: number;
+  activeToolkits?: string[];
+  supportsNonBlockingTools?: boolean;
   requiresClientConfig?: boolean;
   clientConfig?: {
     responseModalities: ['AUDIO'];
@@ -122,6 +155,7 @@ export interface LiveTokenResponse {
     outputAudioTranscription: Record<string, never>;
     systemInstruction: string;
     thinkingLevel?: 'MEDIUM';
+    tools?: Array<{ functionDeclarations: FunctionDeclaration[] }>;
   };
 }
 
@@ -344,17 +378,32 @@ export function buildMiruoSystemInstruction(
   return sections.join('\n\n');
 }
 
-export function buildConnectorSystemInstructionSection(enabledToolkits: string[] = []): string {
+export function buildConnectorSystemInstructionSection(
+  enabledToolkits: string[] = [],
+  mode: 'chat' | 'live' = 'chat',
+): string {
   if (enabledToolkits.length === 0) {
     return '';
   }
-  return [
+  const baseLines = [
     'Connected App Tools (Connectors):',
     `- The user has enabled the following external app connectors: ${enabledToolkits.join(', ')}.`,
     '- When the user asks you to read, search, create, send, or update data in any of these connected apps, actively use the provided connector tools rather than saying you cannot access external apps.',
-    '- If a tool indicates an account needs authorization and returns an authorization link, politely provide the clickable link so the user can connect their account.',
-    '- Summarize tool results accurately while preserving exact IDs, email addresses, URLs, and identifiers intact.',
-  ].join('\n');
+  ];
+
+  if (mode === 'live') {
+    baseLines.push(
+      '- You are in a live voice conversation: summarize tool results naturally in crisp spoken language without reading raw IDs, JSON, or long URLs aloud.',
+      '- If a tool indicates an account needs authorization and returns an authorization link, briefly tell the user you placed the authorization button on their screen so they can connect it in one tap.',
+    );
+  } else {
+    baseLines.push(
+      '- If a tool indicates an account needs authorization and returns an authorization link, politely provide the clickable link so the user can connect their account.',
+      '- Summarize tool results accurately while preserving exact IDs, email addresses, URLs, and identifiers intact.',
+    );
+  }
+
+  return baseLines.join('\n');
 }
 
 export function extractFriendlyGeminiError(err: unknown): string {
@@ -1081,10 +1130,30 @@ export async function transcribeMiruoAudio(
   }
 }
 
+export function formatToolsForLiveTier(
+  tools: readonly FunctionDeclaration[] = [],
+  tier: Pick<TierModelConfig, 'supportsThinkingConfig'>,
+): FunctionDeclaration[] {
+  if (tools.length === 0) return [];
+  return tools.map((decl) => {
+    if (tier.supportsThinkingConfig) {
+      return {
+        ...decl,
+        behavior: Behavior.NON_BLOCKING,
+      };
+    }
+    const rest = { ...decl };
+    delete rest.behavior;
+    return rest;
+  });
+}
+
 export function buildLiveConnectConfig(
   tier: TierModelConfig,
   systemInstruction: string,
+  tools: readonly FunctionDeclaration[] = [],
 ): LiveConnectConfig {
+  const formattedTools = formatToolsForLiveTier(tools, tier);
   const config: LiveConnectConfig = {
     responseModalities: [Modality.AUDIO],
     speechConfig: {
@@ -1097,6 +1166,7 @@ export function buildLiveConnectConfig(
     inputAudioTranscription: {},
     outputAudioTranscription: {},
     systemInstruction,
+    ...(formattedTools.length > 0 ? { tools: [{ functionDeclarations: formattedTools }] } : {}),
   };
 
   if (tier.supportsThinkingConfig) {
@@ -1260,10 +1330,39 @@ export async function createMiruoLiveToken(
   const apiKey = requireMiruoApiKey('Miruo live voice service is not configured yet.');
   const ai = createServerGenAIClient(apiKey, 'v1alpha');
 
+  const enabledToolkits = normalizeToolkitSlugs(body.enabledToolkits);
+  const composioUserId = normalizeUserId(body.userId) ?? 'miruo-default-user';
+  const origin = resolveCallbackOrigin(body.clientOrigin);
+
+  let agentSession: AgentToolSession | null = null;
+  if (enabledToolkits.length > 0 && isComposioConfigured()) {
+    try {
+      agentSession = await createAgentToolSession({
+        userId: composioUserId,
+        enabledToolkits,
+        origin,
+      });
+    } catch (err) {
+      console.warn(
+        'Composio live session initialization skipped:',
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  const activeConnectorList =
+    agentSession && agentSession.tools.length > 0 ? enabledToolkits : [];
+  const connectorSection = buildConnectorSystemInstructionSection(activeConnectorList, 'live');
+  const basePersona = connectorSection
+    ? `${loadMiruoPersonaPrompt()}\n\n${connectorSection}`
+    : loadMiruoPersonaPrompt();
+
   const { packed } = await prepareServerTurnContext({
     sessionId: body.sessionId,
+    userId: composioUserId,
     channelMode: 'live',
-    baseSystemInstruction: loadMiruoPersonaPrompt(),
+    baseSystemInstruction: basePersona,
+    messages: Array.isArray(body.messages) ? body.messages : undefined,
     contextSummary: body.contextSummary,
     memorySnapshot: body.memorySnapshot,
     pueSnapshot: body.pueSnapshot,
@@ -1299,13 +1398,14 @@ export async function createMiruoLiveToken(
     );
   }
 
+  const liveTools = agentSession?.tools ?? [];
   let lastErr: unknown = null;
 
   for (const candidate of candidates) {
     globalLiveRouter.recordRequest(candidate.tier.id, 400);
     const expireTime = new Date(Date.now() + 30 * 60_000).toISOString();
     const newSessionExpireTime = new Date(Date.now() + 2 * 60_000).toISOString();
-    const config = buildLiveConnectConfig(candidate.tier, systemInstruction);
+    const config = buildLiveConnectConfig(candidate.tier, systemInstruction, liveTools);
 
     try {
       const authToken = await ai.authTokens.create({
@@ -1331,6 +1431,8 @@ export async function createMiruoLiveToken(
         apiVersion: 'v1alpha',
         expiresAt: expireTime,
         candidateCount: candidates.length,
+        activeToolkits: activeConnectorList,
+        supportsNonBlockingTools: Boolean(candidate.tier.supportsThinkingConfig),
       };
     } catch (constrainedErr) {
       lastErr = constrainedErr;
@@ -1346,6 +1448,7 @@ export async function createMiruoLiveToken(
             },
           });
           if (unlockedToken.name) {
+            const formattedTools = formatToolsForLiveTier(liveTools, candidate.tier);
             return {
               token: unlockedToken.name,
               model: candidate.modelName,
@@ -1353,6 +1456,8 @@ export async function createMiruoLiveToken(
               apiVersion: 'v1alpha',
               expiresAt: expireTime,
               candidateCount: candidates.length,
+              activeToolkits: activeConnectorList,
+              supportsNonBlockingTools: Boolean(candidate.tier.supportsThinkingConfig),
               requiresClientConfig: true,
               clientConfig: {
                 responseModalities: ['AUDIO'],
@@ -1367,6 +1472,7 @@ export async function createMiruoLiveToken(
                 outputAudioTranscription: {},
                 systemInstruction,
                 ...(candidate.tier.supportsThinkingConfig ? { thinkingLevel: 'MEDIUM' as const } : {}),
+                ...(formattedTools.length > 0 ? { tools: [{ functionDeclarations: formattedTools }] } : {}),
               },
             };
           }
@@ -1382,6 +1488,140 @@ export async function createMiruoLiveToken(
     502,
     extractFriendlyGeminiError(lastErr ?? new Error('Miruo live voice is temporarily unavailable.')),
   );
+}
+
+export function extractSafeAuthUrlsFromToolResult(result: unknown): string[] {
+  const found = new Set<string>();
+  const tryAddUrl = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        found.add(parsed.toString());
+      }
+    } catch {
+      // Ignore invalid URLs
+    }
+  };
+
+  const visit = (node: unknown, depth = 0) => {
+    if (!node || depth > 5) return;
+    if (typeof node === 'object') {
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, depth + 1);
+        return;
+      }
+      const record = node as Record<string, unknown>;
+      for (const [k, v] of Object.entries(record)) {
+        const lower = k.toLowerCase();
+        if (
+          lower === 'redirect_url' ||
+          lower === 'redirecturl' ||
+          lower === 'auth_url' ||
+          lower === 'authurl' ||
+          lower === 'authorization_url' ||
+          lower === 'connect_url'
+        ) {
+          tryAddUrl(v);
+        } else {
+          visit(v, depth + 1);
+        }
+      }
+    }
+  };
+
+  visit(result);
+  return Array.from(found);
+}
+
+export async function executeMiruoLiveTools(
+  body: LiveToolRequestBody = {},
+): Promise<LiveToolResponsePayload> {
+  if (!isComposioConfigured()) {
+    throw new ApiHttpError(503, 'Composio connectors are not configured on the server.');
+  }
+
+  const userId = normalizeUserId(body.userId);
+  if (!userId) {
+    throw new ApiHttpError(400, 'A valid userId is required.');
+  }
+
+  const enabledToolkits = normalizeToolkitSlugs(body.enabledToolkits);
+  if (enabledToolkits.length === 0) {
+    throw new ApiHttpError(400, 'At least one enabled connector toolkit is required.');
+  }
+
+  const rawCalls = Array.isArray(body.calls) ? body.calls.slice(0, 10) : [];
+  if (rawCalls.length === 0) {
+    throw new ApiHttpError(400, 'At least one tool call is required.');
+  }
+
+  const origin = resolveCallbackOrigin(body.clientOrigin);
+  const agentSession = await createAgentToolSession({
+    userId,
+    enabledToolkits,
+    origin,
+  });
+
+  if (!agentSession) {
+    throw new ApiHttpError(503, 'Unable to initialize connector tools.');
+  }
+
+  const allowedToolNames = new Set(
+    agentSession.tools.map((t) => (typeof t.name === 'string' ? t.name : '')).filter(Boolean),
+  );
+  const authUrls = new Set<string>();
+
+  const functionResponses = await Promise.all(
+    rawCalls.map(async (call) => {
+      const name = typeof call?.name === 'string' ? call.name.trim() : '';
+      const id = typeof call?.id === 'string' ? call.id : undefined;
+      const args =
+        call?.args && typeof call.args === 'object' && !Array.isArray(call.args)
+          ? call.args
+          : {};
+
+      if (!name || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(name) || !allowedToolNames.has(name)) {
+        return {
+          ...(id ? { id } : {}),
+          name: name || 'unknown_tool',
+          response: { result: { error: 'Requested connector tool is not enabled for this session.' } },
+          ...(body.nonBlocking ? { scheduling: FunctionResponseScheduling.WHEN_IDLE } : {}),
+        };
+      }
+
+      let parsedResult: unknown;
+      try {
+        const rawResult = await agentSession.executeToolCall({ name, args });
+        try {
+          parsedResult = JSON.parse(rawResult);
+        } catch {
+          parsedResult = rawResult;
+        }
+        for (const url of extractSafeAuthUrlsFromToolResult(parsedResult)) {
+          authUrls.add(url);
+        }
+      } catch (toolErr) {
+        parsedResult = {
+          error: toolErr instanceof Error ? toolErr.message : 'Tool execution failed',
+        };
+      }
+
+      return {
+        ...(id ? { id } : {}),
+        name,
+        response: { result: parsedResult },
+        ...(body.nonBlocking ? { scheduling: FunctionResponseScheduling.WHEN_IDLE } : {}),
+      };
+    }),
+  );
+
+  return {
+    functionResponses,
+    authUrls: Array.from(authUrls),
+  };
 }
 
 export async function syncMiruoMemory(body: MemorySyncRequestBody = {}) {

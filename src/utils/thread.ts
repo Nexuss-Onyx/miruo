@@ -510,22 +510,30 @@ export function commitClientExperienceTurns(
   return buildCompactMemoryTransportSnapshot(controller.getSnapshot());
 }
 
+export interface SyncClientMemoryTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  occurredAt?: string;
+  channel?: ExperienceChannel;
+  attachmentMeta?: {
+    name: string;
+    mimeType: string;
+  };
+}
+
 export async function syncClientMemoryInBackground(params: {
   sessionId?: string;
-  turns: ReadonlyArray<{
-    id: string;
-    role: 'user' | 'assistant';
-    content: string;
-    occurredAt?: string;
-    channel?: ExperienceChannel;
-    attachmentMeta?: {
-      name: string;
-      mimeType: string;
-    };
-  }>;
-}): Promise<void> {
+  userId?: string;
+  keepalive?: boolean;
+  turns: ReadonlyArray<SyncClientMemoryTurn>;
+}): Promise<{
+  memorySnapshot?: unknown;
+  pueSnapshot?: unknown;
+  pueProfileDeleted?: boolean;
+} | null> {
   if (typeof fetch !== 'function' || params.turns.length === 0) {
-    return;
+    return null;
   }
 
   const sessionId = params.sessionId ?? getClientMemorySessionId();
@@ -537,14 +545,16 @@ export async function syncClientMemoryInBackground(params: {
     const response = await fetch('/api/memory-sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      keepalive: Boolean(params.keepalive),
       body: JSON.stringify({
         sessionId,
+        ...(params.userId ? { userId: params.userId } : {}),
         turns: params.turns,
         memorySnapshot,
         pueSnapshot,
       }),
     });
-    if (!response.ok) return;
+    if (!response.ok) return null;
     const data = (await response.json()) as {
       memorySnapshot?: unknown;
       pueSnapshot?: unknown;
@@ -558,7 +568,56 @@ export async function syncClientMemoryInBackground(params: {
         replace: Boolean(data.pueProfileDeleted),
       });
     }
+    return data;
   } catch {
     // Background memory sync is strictly silent and non-blocking
+    return null;
   }
 }
+
+export function flushClientMemoryBeacon(params: {
+  sessionId?: string;
+  userId?: string;
+  turns: ReadonlyArray<SyncClientMemoryTurn>;
+}): void {
+  if (params.turns.length === 0 || typeof window === 'undefined') {
+    return;
+  }
+
+  const sessionId = params.sessionId ?? getClientMemorySessionId();
+  const adapter = getBrowserMemoryAdapter();
+  const memorySnapshot = buildCompactMemoryTransportSnapshot(adapter.readSnapshot());
+  const pueSnapshot = getClientPueSnapshot();
+
+  const payload = JSON.stringify({
+    sessionId,
+    ...(params.userId ? { userId: params.userId } : {}),
+    turns: params.turns,
+    memorySnapshot,
+    pueSnapshot,
+  });
+
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    try {
+      const sent = navigator.sendBeacon(
+        '/api/memory-sync',
+        new Blob([payload], { type: 'application/json' }),
+      );
+      if (sent) return;
+    } catch {
+      // Fall back to keepalive fetch
+    }
+  }
+
+  if (typeof fetch === 'function') {
+    void fetch('/api/memory-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: payload,
+    }).catch(() => {
+      // Non-fatal
+    });
+  }
+}
+

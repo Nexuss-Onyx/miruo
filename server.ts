@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  FunctionResponseScheduling,
   GoogleGenAI,
   InteractionStatus,
   type LiveServerMessage,
@@ -13,13 +14,16 @@ import {
 import {
   ApiHttpError,
   applyMiruoPueCorrection,
+  buildConnectorSystemInstructionSection,
   buildLiveConnectConfig,
   buildOrderedLiveModelCandidates,
   createChatSseStream,
   createMiruoLiveToken,
   createServerGenAIClient,
   discoverBidiLiveModels,
+  executeMiruoLiveTools,
   extractFriendlyGeminiError,
+  extractSafeAuthUrlsFromToolResult,
   globalLiveRouter,
   loadMiruoPersonaPrompt,
   requireMiruoApiKey,
@@ -27,13 +31,16 @@ import {
   transcribeMiruoAudio,
   type ChatRequestBody,
   type LiveTokenRequestBody,
+  type LiveToolRequestBody,
   type MemorySyncRequestBody,
   type PueCorrectionRequestBody,
   type TranscribeRequestBody,
 } from './src/server/miruoApi.js';
 import {
+  type AgentToolSession,
   buildOAuthCallbackHtml,
   checkConnectorStatus,
+  createAgentToolSession,
   disconnectConnector,
   initiateConnectorAuth,
   isComposioConfigured,
@@ -47,6 +54,7 @@ import {
 import {
   prepareServerTurnContext,
   runServerMemorySync,
+  type ServerTurnIncomingMessage,
 } from './src/memory/serverMemory.js';
 import type { MemoryStoreSnapshot } from './src/memory/store.js';
 import type { PueRepositorySnapshot } from './src/pue/transport.js';
@@ -69,18 +77,26 @@ interface StartSessionPayload {
   type: 'start';
   cycleStep?: number;
   contextSummary?: string;
+  messages?: ServerTurnIncomingMessage[];
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  userId?: string;
+  enabledToolkits?: string[];
+  clientOrigin?: string;
 }
 
 interface CycleModelPayload {
   type: 'cycle_model';
   cycleStep?: number;
   contextSummary?: string;
+  messages?: ServerTurnIncomingMessage[];
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  userId?: string;
+  enabledToolkits?: string[];
+  clientOrigin?: string;
 }
 
 interface AudioPayload {
@@ -92,9 +108,13 @@ interface TextPayload {
   type: 'text';
   text: string;
   contextSummary?: string;
+  messages?: ServerTurnIncomingMessage[];
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  userId?: string;
+  enabledToolkits?: string[];
+  clientOrigin?: string;
 }
 
 interface StopPayload {
@@ -172,6 +192,21 @@ async function createServer() {
       } else {
         const message =
           err instanceof Error ? err.message : 'Miruo live voice service is temporarily unavailable.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
+  app.post('/api/live-tool', async (req, res) => {
+    try {
+      const result = await executeMiruoLiveTools((req.body || {}) as LiveToolRequestBody);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Unable to run connected app tools right now.';
         res.status(502).json({ error: message });
       }
     }
@@ -399,13 +434,55 @@ async function createServer() {
     let receivedAnyMessage = false;
     let lastPendingText: string | null = null;
     let lastContextSummary = '';
+    let lastMessages: ServerTurnIncomingMessage[] = [];
     let lastSessionId = 'default_stream';
     let lastMemorySnapshot: MemoryStoreSnapshot | undefined;
     let lastPueSnapshot: PueRepositorySnapshot | undefined;
+    let lastUserId = 'miruo-default-user';
+    let lastEnabledToolkits: string[] = [];
+    let lastClientOrigin = resolveCallbackOrigin(undefined);
+    let activeAgentSession: AgentToolSession | null = null;
     let turnInputTranscript = '';
     let turnOutputTranscript = '';
     let turnSeq = 0;
     let failoverInProgress = false;
+
+    const applyClientContextUpdate = (payload: {
+      contextSummary?: string;
+      messages?: ServerTurnIncomingMessage[];
+      sessionId?: string;
+      memorySnapshot?: MemoryStoreSnapshot;
+      pueSnapshot?: PueRepositorySnapshot;
+      userId?: string;
+      enabledToolkits?: string[];
+      clientOrigin?: string;
+    }) => {
+      if (typeof payload.contextSummary === 'string') {
+        lastContextSummary = payload.contextSummary;
+      }
+      if (Array.isArray(payload.messages)) {
+        lastMessages = payload.messages;
+      }
+      if (typeof payload.sessionId === 'string' && payload.sessionId.trim()) {
+        lastSessionId = payload.sessionId.trim();
+      }
+      if (payload.memorySnapshot && payload.memorySnapshot.schemaVersion === 2) {
+        lastMemorySnapshot = payload.memorySnapshot;
+      }
+      if (payload.pueSnapshot && payload.pueSnapshot.schemaVersion === 1) {
+        lastPueSnapshot = payload.pueSnapshot;
+      }
+      const normalizedUser = normalizeUserId(payload.userId);
+      if (normalizedUser) {
+        lastUserId = normalizedUser;
+      }
+      if (Array.isArray(payload.enabledToolkits)) {
+        lastEnabledToolkits = normalizeToolkitSlugs(payload.enabledToolkits);
+      }
+      if (typeof payload.clientOrigin === 'string' && payload.clientOrigin.trim()) {
+        lastClientOrigin = resolveCallbackOrigin(payload.clientOrigin);
+      }
+    };
 
     const closeUpstream = () => {
       sessionGeneration += 1;
@@ -453,6 +530,7 @@ async function createServer() {
 
       void runServerMemorySync({
         sessionId: lastSessionId,
+        userId: lastUserId,
         turns,
         memorySnapshot: lastMemorySnapshot,
         pueSnapshot: lastPueSnapshot,
@@ -497,10 +575,36 @@ async function createServer() {
     ): Promise<void> => {
       const apiKey = requireMiruoApiKey('Miruo live voice service is not configured yet.');
       const ai = createServerGenAIClient(apiKey, 'v1beta');
+
+      activeAgentSession = null;
+      if (lastEnabledToolkits.length > 0 && isComposioConfigured()) {
+        try {
+          activeAgentSession = await createAgentToolSession({
+            userId: lastUserId,
+            enabledToolkits: lastEnabledToolkits,
+            origin: lastClientOrigin,
+          });
+        } catch (err) {
+          console.warn(
+            'Composio WS live session initialization skipped:',
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
+
+      const activeToolkits =
+        activeAgentSession && activeAgentSession.tools.length > 0 ? lastEnabledToolkits : [];
+      const connectorSection = buildConnectorSystemInstructionSection(activeToolkits, 'live');
+      const basePersona = connectorSection
+        ? `${loadMiruoPersonaPrompt()}\n\n${connectorSection}`
+        : loadMiruoPersonaPrompt();
+
       const prepared = await prepareServerTurnContext({
         sessionId: lastSessionId,
+        userId: lastUserId,
         channelMode: 'live',
-        baseSystemInstruction: loadMiruoPersonaPrompt(),
+        baseSystemInstruction: basePersona,
+        messages: lastMessages.length > 0 ? lastMessages : undefined,
         contextSummary,
         memorySnapshot: lastMemorySnapshot,
         pueSnapshot: lastPueSnapshot,
@@ -510,6 +614,10 @@ async function createServer() {
       lastMemorySnapshot = prepared.snapshot;
       lastPueSnapshot = prepared.pueSnapshot;
       const systemInstruction = prepared.packed.systemInstruction;
+      const liveTools = activeAgentSession?.tools ?? [];
+      const allowedToolNames = new Set(
+        liveTools.map((t) => (typeof t.name === 'string' ? t.name : '')).filter(Boolean),
+      );
       const discoveredBidiModels = await discoverBidiLiveModels(apiKey);
       const candidates = buildOrderedLiveModelCandidates({
         router: globalLiveRouter,
@@ -526,7 +634,7 @@ async function createServer() {
         globalLiveRouter.recordRequest(tier.id, estimatedTokens);
 
         try {
-          const config = buildLiveConnectConfig(tier, systemInstruction);
+          const config = buildLiveConnectConfig(tier, systemInstruction, liveTools);
           const myGeneration = ++sessionGeneration;
           receivedAnyMessage = false;
 
@@ -537,6 +645,83 @@ async function createServer() {
               onmessage: (message: LiveServerMessage) => {
                 if (isClosing || myGeneration !== sessionGeneration) return;
                 receivedAnyMessage = true;
+
+                if (message.toolCallCancellation) {
+                  sendSafe(clientWs, { type: 'tool_status', status: null });
+                }
+
+                const functionCalls = message.toolCall?.functionCalls;
+                if (Array.isArray(functionCalls) && functionCalls.length > 0 && activeAgentSession) {
+                  const sessionForTools = activeAgentSession;
+                  const useNonBlocking = Boolean(tier.supportsThinkingConfig);
+                  sendSafe(clientWs, {
+                    type: 'tool_status',
+                    status: 'Working with connected apps...',
+                  });
+                  void (async () => {
+                    try {
+                      const responses = await Promise.all(
+                        functionCalls.slice(0, 10).map(async (fc) => {
+                          const name = typeof fc.name === 'string' ? fc.name.trim() : '';
+                          const id = typeof fc.id === 'string' ? fc.id : undefined;
+                          const args =
+                            fc.args && typeof fc.args === 'object' && !Array.isArray(fc.args)
+                              ? (fc.args as Record<string, unknown>)
+                              : {};
+
+                          if (!name || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(name) || !allowedToolNames.has(name)) {
+                            return {
+                              ...(id ? { id } : {}),
+                              name: name || 'unknown_tool',
+                              response: {
+                                result: { error: 'Requested connector tool is not enabled for this session.' },
+                              },
+                              ...(useNonBlocking
+                                ? { scheduling: FunctionResponseScheduling.WHEN_IDLE }
+                                : {}),
+                            };
+                          }
+
+                          let parsedResult: unknown;
+                          try {
+                            const rawResult = await sessionForTools.executeToolCall({ name, args });
+                            try {
+                              parsedResult = JSON.parse(rawResult);
+                            } catch {
+                              parsedResult = rawResult;
+                            }
+                            for (const url of extractSafeAuthUrlsFromToolResult(parsedResult)) {
+                              sendSafe(clientWs, { type: 'tool_auth_url', url });
+                            }
+                          } catch (toolErr) {
+                            parsedResult = {
+                              error:
+                                toolErr instanceof Error ? toolErr.message : 'Tool execution failed',
+                            };
+                          }
+
+                          return {
+                            ...(id ? { id } : {}),
+                            name,
+                            response: { result: parsedResult },
+                            ...(useNonBlocking
+                              ? { scheduling: FunctionResponseScheduling.WHEN_IDLE }
+                              : {}),
+                          };
+                        }),
+                      );
+
+                      if (!isClosing && myGeneration === sessionGeneration && liveSession === connectedSession) {
+                        connectedSession.sendToolResponse({ functionResponses: responses });
+                      }
+                    } finally {
+                      if (!isClosing && myGeneration === sessionGeneration) {
+                        sendSafe(clientWs, { type: 'tool_status', status: null });
+                      }
+                    }
+                  })();
+                }
+
                 const content = message.serverContent;
                 if (!content) return;
 
@@ -740,15 +925,11 @@ async function createServer() {
         turnInputTranscript = '';
         turnOutputTranscript = '';
         lastContextSummary = typeof msg.contextSummary === 'string' ? msg.contextSummary : '';
-        if (typeof msg.sessionId === 'string' && msg.sessionId.trim()) {
-          lastSessionId = msg.sessionId.trim();
-        }
-        if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
-          lastMemorySnapshot = msg.memorySnapshot;
-        }
-        if (msg.pueSnapshot && msg.pueSnapshot.schemaVersion === 1) {
-          lastPueSnapshot = msg.pueSnapshot;
-        }
+        lastMessages = Array.isArray(msg.messages) ? msg.messages : [];
+        lastEnabledToolkits = Array.isArray(msg.enabledToolkits)
+          ? normalizeToolkitSlugs(msg.enabledToolkits)
+          : [];
+        applyClientContextUpdate(msg);
 
         const cycleStep = typeof msg.cycleStep === 'number' ? msg.cycleStep : 0;
 
@@ -774,18 +955,7 @@ async function createServer() {
         }
         const currentId = activeTier?.id ?? null;
         const excludeIds = currentId ? new Set([currentId]) : new Set<string>();
-        if (typeof msg.contextSummary === 'string') {
-          lastContextSummary = msg.contextSummary;
-        }
-        if (typeof msg.sessionId === 'string' && msg.sessionId.trim()) {
-          lastSessionId = msg.sessionId.trim();
-        }
-        if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
-          lastMemorySnapshot = msg.memorySnapshot;
-        }
-        if (msg.pueSnapshot && msg.pueSnapshot.schemaVersion === 1) {
-          lastPueSnapshot = msg.pueSnapshot;
-        }
+        applyClientContextUpdate(msg);
 
         isClosing = true;
         closeUpstream();
@@ -844,18 +1014,7 @@ async function createServer() {
         lastPendingText = msg.text;
         turnInputTranscript = msg.text;
         turnOutputTranscript = '';
-        if (typeof msg.contextSummary === 'string') {
-          lastContextSummary = msg.contextSummary;
-        }
-        if (typeof msg.sessionId === 'string' && msg.sessionId.trim()) {
-          lastSessionId = msg.sessionId.trim();
-        }
-        if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
-          lastMemorySnapshot = msg.memorySnapshot;
-        }
-        if (msg.pueSnapshot && msg.pueSnapshot.schemaVersion === 1) {
-          lastPueSnapshot = msg.pueSnapshot;
-        }
+        applyClientContextUpdate(msg);
 
         try {
           await ensureCapacityForTurn(tokens);

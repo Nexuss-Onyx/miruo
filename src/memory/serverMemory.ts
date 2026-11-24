@@ -403,7 +403,7 @@ export async function prepareServerTurnContext(
   );
 
   const incomingMessages = Array.isArray(input.messages) ? input.messages : [];
-  const recentTurns = ingestIncomingMessagesToL0(
+  let recentTurns = ingestIncomingMessagesToL0(
     runtime.controller,
     sessionId,
     input.channelMode,
@@ -411,9 +411,26 @@ export async function prepareServerTurnContext(
     nowIso,
   );
 
+  // If caller did not pass raw recent messages (e.g. voice reconnect),
+  // hydrate recent turns from the newest L0 experiences in the snapshot so immediate context is never lost.
+  if (recentTurns.length === 0) {
+    const snap = runtime.controller.getSnapshot();
+    const recentExps = Object.values(snap.experiences)
+      .filter((exp) => exp.sessionId === sessionId && (exp.role === 'user' || exp.role === 'assistant'))
+      .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt))
+      .slice(-16);
+    recentTurns = recentExps.map((exp) => ({
+      experienceId: exp.id,
+      role: exp.role as 'user' | 'assistant',
+      content: exp.content,
+      createdAt: Date.parse(exp.occurredAt) || undefined,
+    }));
+  }
+
   const latestUserUtterance =
     input.queryText ??
     [...incomingMessages].reverse().find((m) => m.role === 'user')?.content ??
+    [...recentTurns].reverse().find((m) => m.role === 'user')?.content ??
     '';
 
   // Deterministic, sub-millisecond natural conversational correction check before retrieval
@@ -490,14 +507,38 @@ export async function prepareServerTurnContext(
     });
   }
 
-  // Backward-compatible continuity bridge: if snapshot had zero L1/L2/core memories
-  // and caller passed legacy condensed `contextSummary`, attach it cleanly without altering persona.
   const trimmedSummary = typeof input.contextSummary === 'string' ? input.contextSummary.trim() : '';
-  if (trimmedSummary && !packed.workspaceContextBlock.trim()) {
+  const hasMemoriesInSnapshot = Object.keys(runtime.controller.getSnapshot().memories).length > 0;
+  if (
+    trimmedSummary &&
+    (!packed.workspaceContextBlock.trim() ||
+      !hasMemoriesInSnapshot ||
+      (input.channelMode === 'live' && packed.recentMessages.length === 0))
+  ) {
     packed = {
       ...packed,
       systemInstruction: `${packed.systemInstruction}\n\nContinuity notes from earlier in this lifelong conversation:\n${trimmedSummary}`,
     };
+  }
+
+  // Gemini Live connects with systemInstruction at session creation rather than multi-turn `contents`.
+  // Embed the most recent chronological turns directly into systemInstruction so Live Voice never forgets recent context after cutting/reconnecting.
+  if (input.channelMode === 'live' && packed.recentMessages.length > 0) {
+    const formattedRecent = packed.recentMessages
+      .slice(-16)
+      .map((turn) => {
+        const speaker = turn.role === 'user' ? 'User' : 'Miruo';
+        const clean = turn.content.replace(/\s+/g, ' ').trim();
+        const clipped = clean.length > 480 ? `${clean.slice(0, 477).trimEnd()}...` : clean;
+        return `- ${speaker}: ${clipped}`;
+      })
+      .join('\n');
+    if (formattedRecent) {
+      packed = {
+        ...packed,
+        systemInstruction: `${packed.systemInstruction}\n\nMost recent conversation turns (immediate continuity — pick up naturally from here without asking the user to repeat themselves):\n${formattedRecent}`,
+      };
+    }
   }
 
   recordRetrievalTrace(packed.retrievalTrace);

@@ -317,6 +317,24 @@ export function StreamComposer({
             </button>
           )}
 
+          {isLiveMode && onOpenConnectors && (
+            <button
+              type="button"
+              onClick={onOpenConnectors}
+              aria-label="Connectors"
+              title="Connectors"
+              className="relative mb-0.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
+            >
+              <Puzzle className="h-[17px] w-[17px]" strokeWidth={1.8} />
+              {enabledConnectorsCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-zinc-950 dark:bg-white"
+                />
+              )}
+            </button>
+          )}
+
           {/* Active Live keyboard view: replace voice icon with live icon to return to pure voice UI */}
           {isLiveMode && !isStreaming && onReturnToLiveVoice && (
             <button

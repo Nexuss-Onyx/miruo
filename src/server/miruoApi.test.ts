@@ -1,15 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Behavior, Type } from '@google/genai';
 import {
   ApiHttpError,
   CHAT_TIER_MODELS,
   MIRUO_SYSTEM_PROMPT,
+  buildLiveConnectConfig,
   buildMiruoSystemInstruction,
   buildOrderedChatModelCandidates,
   buildOrderedLiveModelCandidates,
   extractFriendlyGeminiError,
+  extractSafeAuthUrlsFromToolResult,
+  formatToolsForLiveTier,
   loadMiruoPersonaPrompt,
 } from './miruoApi';
+import { prepareServerTurnContext, runServerMemorySync } from '../memory/serverMemory';
 import { FRONTIER_TIER_MODELS, TieredRateAwareRouter } from '../../lucy-ai/src/lib/rateRouter';
 
 test('loadMiruoPersonaPrompt loads MIRUO_PERSONA.md with natural mirroring and show-dont-tell rules', () => {
@@ -130,6 +135,12 @@ test('buildOrderedChatModelCandidates prioritizes discovered flash-lite models a
   const router = new TieredRateAwareRouter(CHAT_TIER_MODELS);
   const candidates = buildOrderedChatModelCandidates({
     router,
+    tiers: FRONTIER_TIER_MODELS,
+  });
+  assert.ok(candidates.length > 0);
+
+  const chatCandidates = buildOrderedChatModelCandidates({
+    router: new TieredRateAwareRouter(CHAT_TIER_MODELS),
     tiers: CHAT_TIER_MODELS,
     discoveredModels: [
       'models/gemini-4-hydrogen',
@@ -139,7 +150,7 @@ test('buildOrderedChatModelCandidates prioritizes discovered flash-lite models a
       'models/gemini-3.9-flash-lite',
     ],
   });
-  const names = candidates.map((c) => c.apiModel);
+  const names = chatCandidates.map((c) => c.apiModel);
 
   assert.equal(names[0], 'gemini-3.1-flash-lite');
   assert.equal(names[1], 'gemini-3.9-flash-lite');
@@ -147,3 +158,92 @@ test('buildOrderedChatModelCandidates prioritizes discovered flash-lite models a
   assert.ok(!names.includes('gemini-3.8-flash-lite-tts'));
   assert.ok(!names.includes('gemini-4-carbon'));
 });
+
+test('formatToolsForLiveTier and buildLiveConnectConfig set NON_BLOCKING only for extended thinking live tiers', () => {
+  const sampleTools = [
+    {
+      name: 'GMAIL_FETCH_EMAILS',
+      description: 'Fetch emails',
+      parameters: { type: Type.OBJECT, properties: {} },
+    },
+  ];
+
+  const thinkingTier = FRONTIER_TIER_MODELS.find((t) => t.supportsThinkingConfig)!;
+  const standardTier = FRONTIER_TIER_MODELS.find((t) => !t.supportsThinkingConfig)!;
+
+  const formattedThinking = formatToolsForLiveTier(sampleTools, thinkingTier);
+  assert.equal(formattedThinking[0]?.behavior, Behavior.NON_BLOCKING);
+
+  const formattedStandard = formatToolsForLiveTier(sampleTools, standardTier);
+  assert.equal(formattedStandard[0]?.behavior, undefined);
+
+  const configWithTools = buildLiveConnectConfig(thinkingTier, 'Persona', sampleTools);
+  assert.ok(Array.isArray(configWithTools.tools));
+  assert.equal(configWithTools.tools?.length, 1);
+});
+
+test('extractSafeAuthUrlsFromToolResult returns only safe HTTP(S) authorization URLs', () => {
+  const urls = extractSafeAuthUrlsFromToolResult({
+    successful: false,
+    data: {
+      redirect_url: 'https://connect.composio.dev/link/ln_12345',
+      nested: {
+        authUrl: 'javascript:alert(1)',
+        connect_url: 'http://localhost:3000/callback?ok=1',
+      },
+    },
+  });
+
+  assert.deepEqual(urls, [
+    'https://connect.composio.dev/link/ln_12345',
+    'http://localhost:3000/callback?ok=1',
+  ]);
+});
+
+test('prepareServerTurnContext injects recent turns into live systemInstruction across reconnects', async () => {
+  const sessionId = `live_continuity_${Date.now()}`;
+  const synced = await runServerMemorySync({
+    sessionId,
+    turns: [
+      {
+        id: 't1',
+        role: 'user',
+        content: 'My dog is named Biscuit.',
+        occurredAt: '2026-11-24T10:00:00.000Z',
+        channel: 'live',
+      },
+      {
+        id: 't2',
+        role: 'assistant',
+        content: 'Nice to meet Biscuit!',
+        occurredAt: '2026-11-24T10:00:10.000Z',
+        channel: 'live',
+      },
+      {
+        id: 't3',
+        role: 'user',
+        content: 'We just moved the release checklist to Friday at 3pm.',
+        occurredAt: '2026-11-24T11:30:00.000Z',
+        channel: 'live',
+      },
+    ],
+    skipLlmExtraction: true,
+  });
+
+  // Even when client reconnects with empty messages array and empty queryText, server hydrates recent L0 turns into live systemInstruction
+  const prepared = await prepareServerTurnContext({
+    sessionId,
+    channelMode: 'live',
+    baseSystemInstruction: MIRUO_SYSTEM_PROMPT,
+    memorySnapshot: synced.memorySnapshot,
+  });
+
+  assert.ok(
+    prepared.packed.systemInstruction.includes('release checklist to Friday at 3pm'),
+    'Live systemInstruction must contain the most recent turn after reconnecting',
+  );
+  assert.ok(
+    prepared.packed.systemInstruction.includes('Most recent conversation turns'),
+  );
+});
+

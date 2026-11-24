@@ -4,8 +4,10 @@ import {
   InteractionStatus,
   Modality,
   ThinkingLevel,
+  type FunctionDeclaration,
   type LiveConnectConfig,
   type LiveServerMessage,
+  type LiveSendToolResponseParameters,
   type Session,
 } from '@google/genai';
 import {
@@ -21,6 +23,24 @@ import type { MicStatus } from './useVoiceListener';
 
 export type LiveSessionState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking';
 
+export interface LiveIncomingMessage {
+  id?: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt?: number;
+}
+
+export interface LiveContextEnvelope {
+  sessionId?: string;
+  messages?: LiveIncomingMessage[];
+  contextSummary?: string;
+  memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
+  userId?: string;
+  enabledToolkits?: string[];
+  clientOrigin?: string;
+}
+
 interface LiveTokenPayload {
   token: string;
   model: string;
@@ -28,6 +48,8 @@ interface LiveTokenPayload {
   apiVersion: 'v1alpha';
   expiresAt: string;
   candidateCount?: number;
+  activeToolkits?: string[];
+  supportsNonBlockingTools?: boolean;
   requiresClientConfig?: boolean;
   clientConfig?: {
     responseModalities: ['AUDIO'];
@@ -42,6 +64,7 @@ interface LiveTokenPayload {
     outputAudioTranscription: Record<string, never>;
     systemInstruction: string;
     thinkingLevel?: 'MEDIUM';
+    tools?: Array<{ functionDeclarations: FunctionDeclaration[] }>;
   };
 }
 
@@ -52,6 +75,22 @@ interface UseLiveStreamOptions {
     pueSnapshot?: PueRepositorySnapshot,
     pueProfileDeleted?: boolean,
   ) => void;
+  getLiveContext?: () => LiveContextEnvelope;
+}
+
+function sanitizeHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject invalid or non-HTTP(S) schemes
+  }
+  return null;
 }
 
 function createAudioContextWithFallback(preferredSampleRate: number): AudioContext {
@@ -62,7 +101,11 @@ function createAudioContextWithFallback(preferredSampleRate: number): AudioConte
   }
 }
 
-export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOptions = {}) {
+export function useLiveStream({
+  onTurnMessage,
+  onMemorySync,
+  getLiveContext,
+}: UseLiveStreamOptions = {}) {
   const [liveState, setLiveState] = useState<LiveSessionState>('idle');
   const [micStatus, setMicStatus] = useState<MicStatus>('idle');
   const [isConnected, setIsConnected] = useState(false);
@@ -73,11 +116,15 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
   const [interimUserText, setInterimUserText] = useState('');
   const [interimAssistantText, setInterimAssistantText] = useState('');
   const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveToolStatus, setLiveToolStatus] = useState<string | null>(null);
+  const [pendingAuthUrl, setPendingAuthUrl] = useState<string | null>(null);
 
   const onTurnMessageRef = useRef(onTurnMessage);
   onTurnMessageRef.current = onTurnMessage;
   const onMemorySyncRef = useRef(onMemorySync);
   onMemorySyncRef.current = onMemorySync;
+  const getLiveContextRef = useRef(getLiveContext);
+  getLiveContextRef.current = getLiveContext;
 
   const wsRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<Session | null>(null);
@@ -92,9 +139,13 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
   const receivedAnyServerMessageRef = useRef<boolean>(false);
   const lastPendingTextRef = useRef<string | null>(null);
   const contextSummaryRef = useRef<string>('');
+  const messagesRef = useRef<LiveIncomingMessage[]>([]);
   const sessionIdRef = useRef<string>('default_stream');
   const memorySnapshotRef = useRef<MemoryStoreSnapshot | undefined>(undefined);
   const pueSnapshotRef = useRef<PueRepositorySnapshot | undefined>(undefined);
+  const userIdRef = useRef<string>('miruo-default-user');
+  const enabledToolkitsRef = useRef<string[]>([]);
+  const clientOriginRef = useRef<string>('');
   const failedModelsRef = useRef<Set<string>>(new Set());
   const failoverInProgressRef = useRef<boolean>(false);
   const failoverCountRef = useRef<number>(0);
@@ -114,6 +165,45 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
   const interimAssistantRef = useRef<string>('');
   const pendingTextRef = useRef<string | null>(null);
   const cycleStepRef = useRef<number>(0);
+
+  const clearPendingAuthUrl = useCallback(() => {
+    setPendingAuthUrl(null);
+  }, []);
+
+  const applyContextEnvelope = useCallback((env?: LiveContextEnvelope) => {
+    if (!env) return;
+    if (typeof env.contextSummary === 'string') {
+      contextSummaryRef.current = env.contextSummary;
+    }
+    if (Array.isArray(env.messages)) {
+      messagesRef.current = env.messages;
+    }
+    if (typeof env.sessionId === 'string' && env.sessionId.trim()) {
+      sessionIdRef.current = env.sessionId.trim();
+    }
+    if (env.memorySnapshot) {
+      memorySnapshotRef.current = env.memorySnapshot;
+    }
+    if (env.pueSnapshot) {
+      pueSnapshotRef.current = env.pueSnapshot;
+    }
+    if (typeof env.userId === 'string' && env.userId.trim()) {
+      userIdRef.current = env.userId.trim();
+    }
+    if (Array.isArray(env.enabledToolkits)) {
+      enabledToolkitsRef.current = env.enabledToolkits;
+    }
+    if (typeof env.clientOrigin === 'string' && env.clientOrigin.trim()) {
+      clientOriginRef.current = env.clientOrigin.trim();
+    }
+  }, []);
+
+  const refreshFromLiveContext = useCallback(() => {
+    const latest = getLiveContextRef.current?.();
+    if (latest) {
+      applyContextEnvelope(latest);
+    }
+  }, [applyContextEnvelope]);
 
   useEffect(() => {
     isMutedRef.current = isMuted;
@@ -307,6 +397,8 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
       setMicStatus(nextMicStatus);
       setLiveState('idle');
       setLiveError(null);
+      setLiveToolStatus(null);
+      setPendingAuthUrl(null);
       interimUserRef.current = '';
       interimAssistantRef.current = '';
       setInterimUserText('');
@@ -488,12 +580,19 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
             resolve(false);
             return;
           }
+          const origin =
+            clientOriginRef.current ||
+            (typeof window !== 'undefined' ? window.location.origin : '');
           ws.send(
             JSON.stringify({
               type: 'start',
               cycleStep: opts.cycleStep,
               contextSummary: opts.contextSummary,
+              messages: messagesRef.current,
               sessionId: sessionIdRef.current,
+              userId: userIdRef.current,
+              enabledToolkits: enabledToolkitsRef.current,
+              clientOrigin: origin,
               ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
               ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
             }),
@@ -530,12 +629,19 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
               receivedTurnOutputRef.current = false;
               lastPendingTextRef.current = queued;
               setLiveState('thinking');
+              const origin =
+                clientOriginRef.current ||
+                (typeof window !== 'undefined' ? window.location.origin : '');
               ws.send(
                 JSON.stringify({
                   type: 'text',
                   text: queued,
                   contextSummary: contextSummaryRef.current,
+                  messages: messagesRef.current,
                   sessionId: sessionIdRef.current,
+                  userId: userIdRef.current,
+                  enabledToolkits: enabledToolkitsRef.current,
+                  clientOrigin: origin,
                   ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
                   ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
                 }),
@@ -575,9 +681,19 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
                 setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
               }
             }
+          } else if (msgType === 'tool_status') {
+            setLiveToolStatus(
+              typeof data.status === 'string' && data.status.trim() ? data.status.trim() : null,
+            );
+          } else if (msgType === 'tool_auth_url') {
+            const safeUrl = sanitizeHttpUrl(data.url);
+            if (safeUrl) {
+              setPendingAuthUrl(safeUrl);
+            }
           } else if (msgType === 'turn_complete') {
             awaitingTurnRef.current = false;
             lastPendingTextRef.current = null;
+            setLiveToolStatus(null);
             flushUserTranscript();
             flushAssistantTranscript();
             if (activeSourcesRef.current.size === 0) {
@@ -594,9 +710,11 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
             onMemorySyncRef.current?.(syncedSnapshot, syncedPueSnapshot, pueProfileDeleted);
           } else if (msgType === 'interrupted') {
             stopPlayback();
+            setLiveToolStatus(null);
             flushAssistantTranscript();
             setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
           } else if (msgType === 'error' && typeof data.message === 'string') {
+            setLiveToolStatus(null);
             if (!settledReady) {
               settledReady = true;
               ws.close();
@@ -609,6 +727,7 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
             setLiveError(data.message);
             setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
           } else if (msgType === 'closed') {
+            setLiveToolStatus(null);
             flushUserTranscript();
             flushAssistantTranscript();
             wsRef.current = null;
@@ -698,14 +817,22 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
 
         let tokenData: LiveTokenPayload;
         try {
+          refreshFromLiveContext();
+          const origin =
+            clientOriginRef.current ||
+            (typeof window !== 'undefined' ? window.location.origin : '');
           const res = await fetch('/api/live-token', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               cycleStep: attempt === 0 ? opts.cycleStep : 0,
-              contextSummary: opts.contextSummary,
+              contextSummary: contextSummaryRef.current || opts.contextSummary,
+              messages: messagesRef.current,
               excludeModels: Array.from(failedModelsRef.current),
               sessionId: sessionIdRef.current,
+              userId: userIdRef.current,
+              enabledToolkits: enabledToolkitsRef.current,
+              clientOrigin: origin,
               ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
               ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
               ...(opts.replayText ? { queryText: opts.replayText } : {}),
@@ -759,6 +886,7 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
           failedModelsRef.current.add(tokenData.model);
           const textToReplay = lastPendingTextRef.current ?? pendingTextRef.current;
           closeActiveTransportOnly();
+          refreshFromLiveContext();
           const nextGen = sessionGenerationRef.current;
           try {
             await connectViaEphemeralToken(
@@ -793,6 +921,7 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
                 ...(tokenData.clientConfig.thinkingLevel === 'MEDIUM'
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
                   : {}),
+                ...(tokenData.clientConfig.tools ? { tools: tokenData.clientConfig.tools } : {}),
               }
             : {};
 
@@ -805,11 +934,111 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
               onmessage: (message: LiveServerMessage) => {
                 if (isClosingRef.current || myGen !== sessionGenerationRef.current) return;
                 receivedAnyServerMessageRef.current = true;
+
+                if (message.toolCallCancellation) {
+                  setLiveToolStatus(null);
+                }
+
+                const functionCalls = message.toolCall?.functionCalls;
+                if (Array.isArray(functionCalls) && functionCalls.length > 0) {
+                  setLiveToolStatus('Working with connected apps...');
+                  setLiveState((prev) => (prev === 'speaking' ? prev : 'thinking'));
+
+                  const origin =
+                    clientOriginRef.current ||
+                    (typeof window !== 'undefined' ? window.location.origin : '');
+                  void (async () => {
+                    try {
+                      const toolRes = await fetch('/api/live-tool', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          userId: userIdRef.current,
+                          enabledToolkits: enabledToolkitsRef.current,
+                          clientOrigin: origin,
+                          nonBlocking: Boolean(tokenData.supportsNonBlockingTools),
+                          calls: functionCalls.map((fc) => ({
+                            id: fc.id,
+                            name: fc.name,
+                            args: fc.args,
+                          })),
+                        }),
+                      });
+
+                      if (
+                        isClosingRef.current ||
+                        myGen !== sessionGenerationRef.current ||
+                        sessionRef.current !== session
+                      ) {
+                        return;
+                      }
+
+                      if (toolRes.ok) {
+                        const toolData = (await toolRes.json()) as {
+                          functionResponses?: LiveSendToolResponseParameters['functionResponses'];
+                          authUrls?: unknown[];
+                        };
+                        if (Array.isArray(toolData.authUrls)) {
+                          for (const rawUrl of toolData.authUrls) {
+                            const safeUrl = sanitizeHttpUrl(rawUrl);
+                            if (safeUrl) {
+                              setPendingAuthUrl(safeUrl);
+                            }
+                          }
+                        }
+                        if (Array.isArray(toolData.functionResponses)) {
+                          session.sendToolResponse({
+                            functionResponses: toolData.functionResponses,
+                          });
+                        }
+                      } else {
+                        let errMsg = 'Unable to run connected app tool.';
+                        try {
+                          const errBody = (await toolRes.json()) as { error?: string };
+                          if (errBody.error) errMsg = errBody.error;
+                        } catch {
+                          // Keep default message
+                        }
+                        session.sendToolResponse({
+                          functionResponses: functionCalls.map((fc) => ({
+                            ...(fc.id ? { id: fc.id } : {}),
+                            name: fc.name ?? 'unknown_tool',
+                            response: { result: { error: errMsg } },
+                          })),
+                        });
+                      }
+                    } catch {
+                      if (
+                        !isClosingRef.current &&
+                        myGen === sessionGenerationRef.current &&
+                        sessionRef.current === session
+                      ) {
+                        try {
+                          session.sendToolResponse({
+                            functionResponses: functionCalls.map((fc) => ({
+                              ...(fc.id ? { id: fc.id } : {}),
+                              name: fc.name ?? 'unknown_tool',
+                              response: { result: { error: 'Tool connection failed.' } },
+                            })),
+                          });
+                        } catch {
+                          // Ignore send errors on closed session
+                        }
+                      }
+                    } finally {
+                      if (myGen === sessionGenerationRef.current) {
+                        setLiveToolStatus(null);
+                      }
+                    }
+                  })();
+                }
+
                 const content = message.serverContent;
                 if (!content) return;
 
                 if (content.interrupted) {
                   stopPlayback();
+                  setLiveToolStatus(null);
                   flushAssistantTranscript();
                   setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
                 }
@@ -1002,6 +1231,7 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
       flushAssistantTranscript,
       flushUserTranscript,
       playPcm24kChunk,
+      refreshFromLiveContext,
       stopMicCapture,
       stopPlayback,
     ],
@@ -1046,53 +1276,45 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
 
   const startSession = useCallback(
     async (
-      options: {
+      options: LiveContextEnvelope & {
         withMic?: boolean;
         initialText?: string;
         cycleStep?: number;
-        contextSummary?: string;
-        sessionId?: string;
-        memorySnapshot?: MemoryStoreSnapshot;
-        pueSnapshot?: PueRepositorySnapshot;
       } = { withMic: true },
     ) => {
       ensureOutputAudioContext();
       endSession('idle', true);
+      refreshFromLiveContext();
+      applyContextEnvelope(options);
       pendingTextRef.current = options.initialText ?? null;
       withMicDesiredRef.current = options.withMic ?? true;
-      contextSummaryRef.current = options.contextSummary ?? '';
-      if (options.sessionId) {
-        sessionIdRef.current = options.sessionId;
-      }
-      if (options.memorySnapshot) {
-        memorySnapshotRef.current = options.memorySnapshot;
-      }
-      if (options.pueSnapshot) {
-        pueSnapshotRef.current = options.pueSnapshot;
-      }
       const requestedStep = options.cycleStep ?? cycleStepRef.current;
       setLiveError(null);
+      setLiveToolStatus(null);
+      setPendingAuthUrl(null);
       setLiveState('connecting');
 
       await connectLiveSession({
         withMic: options.withMic ?? true,
         replayText: options.initialText ?? null,
         cycleStep: requestedStep,
-        contextSummary: options.contextSummary ?? '',
+        contextSummary: contextSummaryRef.current,
       });
     },
-    [connectLiveSession, endSession, ensureOutputAudioContext],
+    [
+      applyContextEnvelope,
+      connectLiveSession,
+      endSession,
+      ensureOutputAudioContext,
+      refreshFromLiveContext,
+    ],
   );
 
   const sendTextPrompt = useCallback(
     async (
       text: string,
       contextSummary?: string,
-      memoryContext?: {
-        sessionId?: string;
-        memorySnapshot?: MemoryStoreSnapshot;
-        pueSnapshot?: PueRepositorySnapshot;
-      },
+      memoryContext?: LiveContextEnvelope,
     ) => {
       const trimmed = text.trim();
       if (!trimmed) return;
@@ -1103,18 +1325,11 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
       interimAssistantRef.current = '';
       setInterimAssistantText('');
       onTurnMessageRef.current?.('user', trimmed);
-      if (typeof contextSummary === 'string') {
-        contextSummaryRef.current = contextSummary;
-      }
-      if (memoryContext?.sessionId) {
-        sessionIdRef.current = memoryContext.sessionId;
-      }
-      if (memoryContext?.memorySnapshot) {
-        memorySnapshotRef.current = memoryContext.memorySnapshot;
-      }
-      if (memoryContext?.pueSnapshot) {
-        pueSnapshotRef.current = memoryContext.pueSnapshot;
-      }
+      refreshFromLiveContext();
+      applyContextEnvelope({
+        ...memoryContext,
+        ...(typeof contextSummary === 'string' ? { contextSummary } : {}),
+      });
 
       const ws = wsRef.current;
       if (transportModeRef.current === 'ws' && ws && ws.readyState === WebSocket.OPEN && isConnectedRef.current) {
@@ -1122,12 +1337,19 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
         receivedTurnOutputRef.current = false;
         lastPendingTextRef.current = trimmed;
         setLiveState('thinking');
+        const origin =
+          clientOriginRef.current ||
+          (typeof window !== 'undefined' ? window.location.origin : '');
         ws.send(
           JSON.stringify({
             type: 'text',
             text: trimmed,
             contextSummary: contextSummaryRef.current,
+            messages: messagesRef.current,
             sessionId: sessionIdRef.current,
+            userId: userIdRef.current,
+            enabledToolkits: enabledToolkitsRef.current,
+            clientOrigin: origin,
             ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
             ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
           }),
@@ -1157,7 +1379,14 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
         contextSummary: contextSummaryRef.current,
       });
     },
-    [dispatchTextToTokenSession, ensureOutputAudioContext, startSession, stopPlayback],
+    [
+      applyContextEnvelope,
+      dispatchTextToTokenSession,
+      ensureOutputAudioContext,
+      refreshFromLiveContext,
+      startSession,
+      stopPlayback,
+    ],
   );
 
   const toggleMic = useCallback(async () => {
@@ -1168,7 +1397,11 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
           setLiveState('listening');
         }
       } else {
-        await startSession({ withMic: true, contextSummary: contextSummaryRef.current });
+        refreshFromLiveContext();
+        await startSession({
+          withMic: true,
+          contextSummary: contextSummaryRef.current,
+        });
       }
       return;
     }
@@ -1184,7 +1417,7 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
       }
       return next;
     });
-  }, [startMicPipeline, startSession]);
+  }, [refreshFromLiveContext, startMicPipeline, startSession]);
 
   useEffect(() => {
     return () => {
@@ -1201,9 +1434,13 @@ export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOpti
     micStatus,
     isConnected,
     isListening,
+    isMuted,
     audioLevel,
     interimText,
     liveError,
+    liveToolStatus,
+    pendingAuthUrl,
+    clearPendingAuthUrl,
     startSession,
     endSession,
     sendTextPrompt,

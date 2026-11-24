@@ -362,9 +362,20 @@ export class BackgroundMemoryCoordinator {
       }
     }
 
+    const snapBeforeMaintenance = this.controller.getSnapshot();
+    const totalExperiences = Object.keys(snapBeforeMaintenance.experiences).length;
+    const totalMemories = Object.keys(snapBeforeMaintenance.memories).length;
+
     // Step 3: Worker 4 — Consolidation Manager (Day -> Week -> Month -> Year)
     const consolidationEvery = this.options.consolidationIntervalTurns ?? 4;
-    if (input.forceConsolidation || this.processedTurnCount % consolidationEvery === 0) {
+    const hitPersistentConsolidationWindow =
+      totalExperiences >= consolidationEvery &&
+      totalExperiences % consolidationEvery < newExperiences.length;
+    if (
+      input.forceConsolidation ||
+      this.processedTurnCount % consolidationEvery === 0 ||
+      hitPersistentConsolidationWindow
+    ) {
       try {
         const upserted = await this.reconcileTemporalHierarchy(
           newExperiences[newExperiences.length - 1].occurredAt,
@@ -379,10 +390,15 @@ export class BackgroundMemoryCoordinator {
 
     // Step 4: Worker 5 — Knowledge Synthesizer (Insights + Core Memory refresh)
     const synthesisEvery = this.options.synthesisIntervalTurns ?? 6;
+    const hitPersistentSynthesisWindow =
+      totalMemories >= 2 &&
+      (!snapBeforeMaintenance.coreMemory ||
+        (totalExperiences >= synthesisEvery &&
+          totalExperiences % synthesisEvery < newExperiences.length));
     if (
       input.forceSynthesis ||
-      (this.processedTurnCount % synthesisEvery === 0 &&
-        Object.keys(this.controller.getSnapshot().memories).length >= 2)
+      (totalMemories >= 2 &&
+        (this.processedTurnCount % synthesisEvery === 0 || hitPersistentSynthesisWindow))
     ) {
       try {
         const synthesis = await runKnowledgeSynthesizerWorker(
@@ -414,7 +430,14 @@ export class BackgroundMemoryCoordinator {
 
     // Step 5: Worker 7 — Integrity Auditor + Retention Cleanup
     const auditEvery = this.options.auditIntervalTurns ?? 8;
-    if (input.forceAudit || this.processedTurnCount % auditEvery === 0) {
+    const hitPersistentAuditWindow =
+      totalExperiences >= auditEvery &&
+      totalExperiences % auditEvery < newExperiences.length;
+    if (
+      input.forceAudit ||
+      this.processedTurnCount % auditEvery === 0 ||
+      hitPersistentAuditWindow
+    ) {
       try {
         const retentionResult = this.controller.removeOrExpireByRetention(nowIso);
         report.expiredMemoryIds.push(...retentionResult.removedMemoryIds);

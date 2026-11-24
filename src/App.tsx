@@ -24,12 +24,12 @@ import {
 import {
   applyIncomingMemorySnapshot,
   applyIncomingPueSnapshot,
-  buildContextPayload,
   buildHierarchicalContextPayload,
   commitClientExperienceTurns,
   createMessageId,
+  flushClientMemoryBeacon,
   formatMessageTime,
-  getClientMemoryEnvelope,
+  getClientMemorySessionId,
   getTimeAwareGreeting,
   groupMessagesByDay,
   loadTheme,
@@ -40,6 +40,7 @@ import {
   syncClientMemoryInBackground,
   type ChatMessage,
   type MessageAttachment,
+  type SyncClientMemoryTurn,
   type ThemePolarity,
 } from './utils/thread';
 
@@ -73,52 +74,101 @@ export default function App() {
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isNearBottomRef = useRef(true);
-  const pendingLiveTurnsRef = useRef<
-    Array<{ id: string; role: 'user' | 'assistant'; content: string; occurredAt: string }>
-  >([]);
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
+  const enabledConnectorsAtModalOpenRef = useRef<string | null>(null);
+  const authCompletedWhileOpenRef = useRef<boolean>(false);
+  const pendingLiveTurnsRef = useRef<SyncClientMemoryTurn[]>([]);
 
-  const handleLiveTurnMessage = useCallback((role: 'user' | 'assistant', content: string) => {
-    const trimmed = content.trim();
-    if (!trimmed) return;
-    const msgId = createMessageId();
-    const createdAt = Date.now();
-    const occurredAt = new Date(createdAt).toISOString();
+  const flushPendingLiveSync = useCallback(
+    (options?: { keepalive?: boolean; beacon?: boolean }) => {
+      if (pendingLiveTurnsRef.current.length === 0) return;
+      const turnsToSync = pendingLiveTurnsRef.current.splice(0);
+      const sessionId = getClientMemorySessionId();
+      if (options?.beacon) {
+        flushClientMemoryBeacon({
+          sessionId,
+          userId: miruoUserId,
+          turns: turnsToSync,
+        });
+        return;
+      }
+      void syncClientMemoryInBackground({
+        sessionId,
+        userId: miruoUserId,
+        keepalive: options?.keepalive,
+        turns: turnsToSync,
+      });
+    },
+    [miruoUserId],
+  );
 
-    if (role === 'user') {
-      setLastLiveAssistantText('');
-    } else {
-      setLastLiveAssistantText(trimmed);
-    }
+  const getLiveContextPayload = useCallback(() => {
+    const currentMessages = messagesRef.current;
+    const hierarchical = buildHierarchicalContextPayload(currentMessages, 16);
+    return {
+      sessionId: hierarchical.sessionId,
+      messages: hierarchical.messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        createdAt: m.createdAt,
+      })),
+      contextSummary: hierarchical.contextSummary,
+      memorySnapshot: hierarchical.memorySnapshot,
+      pueSnapshot: hierarchical.pueSnapshot,
+      userId: miruoUserId,
+      enabledToolkits: enabledConnectors,
+      clientOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+    };
+  }, [enabledConnectors, miruoUserId]);
 
-    setMessages((prev) => [
-      ...prev,
-      {
+  const handleLiveTurnMessage = useCallback(
+    (role: 'user' | 'assistant', content: string) => {
+      const trimmed = content.trim();
+      if (!trimmed) return;
+      const msgId = createMessageId();
+      const createdAt = Date.now();
+      const occurredAt = new Date(createdAt).toISOString();
+
+      if (role === 'user') {
+        setLastLiveAssistantText('');
+      } else {
+        setLastLiveAssistantText(trimmed);
+      }
+
+      setMessages((prev) => {
+        const next = [
+          ...prev,
+          {
+            id: msgId,
+            role,
+            content: trimmed,
+            createdAt,
+          },
+        ];
+        messagesRef.current = next;
+        return next;
+      });
+
+      commitClientExperienceTurns(
+        [{ id: msgId, role, content: trimmed, createdAt, channel: 'live' }],
+        'live',
+      );
+
+      pendingLiveTurnsRef.current.push({
         id: msgId,
         role,
         content: trimmed,
-        createdAt,
-      },
-    ]);
-
-    commitClientExperienceTurns(
-      [{ id: msgId, role, content: trimmed, createdAt, channel: 'live' }],
-      'live',
-    );
-
-    pendingLiveTurnsRef.current.push({ id: msgId, role, content: trimmed, occurredAt });
-    if (role === 'assistant') {
-      const turnsToSync = pendingLiveTurnsRef.current.splice(0);
-      void syncClientMemoryInBackground({
-        turns: turnsToSync.map((t) => ({
-          id: t.id,
-          role: t.role,
-          content: t.content,
-          occurredAt: t.occurredAt,
-          channel: 'live',
-        })),
+        occurredAt,
+        channel: 'live',
       });
-    }
-  }, []);
+      if (role === 'assistant') {
+        flushPendingLiveSync();
+      }
+    },
+    [flushPendingLiveSync],
+  );
 
   const handleLiveMemorySync = useCallback(
     (
@@ -138,15 +188,21 @@ export default function App() {
     liveState,
     micStatus,
     isListening,
+    isMuted,
     audioLevel,
     interimText,
     liveError,
+    liveToolStatus,
+    pendingAuthUrl,
+    clearPendingAuthUrl,
     startSession: startLiveSession,
     endSession: endLiveSession,
     sendTextPrompt: sendLiveTextPrompt,
+    toggleMic,
   } = useLiveStream({
     onTurnMessage: handleLiveTurnMessage,
     onMemorySync: handleLiveMemorySync,
+    getLiveContext: getLiveContextPayload,
   });
 
   const handleEnterLive = useCallback(() => {
@@ -156,22 +212,66 @@ export default function App() {
     setLastLiveAssistantText('');
     setLiveSurface('voice');
     setIsLiveMode(true);
-    const { contextSummary } = buildContextPayload(messages);
-    const { sessionId, memorySnapshot, pueSnapshot } = getClientMemoryEnvelope(messages);
+    if (enabledConnectors.length > 0) {
+      setRecentConnectors(recordRecentConnectors(enabledConnectors));
+    }
     void startLiveSession({
       withMic: true,
-      contextSummary,
-      sessionId,
-      memorySnapshot,
-      pueSnapshot,
+      ...getLiveContextPayload(),
     });
-  }, [messages, startLiveSession]);
+  }, [enabledConnectors, getLiveContextPayload, startLiveSession]);
 
   const handleExitLive = useCallback(() => {
     setIsLiveMode(false);
     setLiveSurface('voice');
     endLiveSession('idle');
-  }, [endLiveSession]);
+    flushPendingLiveSync({ keepalive: true });
+  }, [endLiveSession, flushPendingLiveSync]);
+
+  useEffect(() => {
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingLiveSync({ beacon: true });
+      }
+    };
+    const handlePageHide = () => {
+      flushPendingLiveSync({ beacon: true });
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [flushPendingLiveSync]);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('miruo_composio_auth');
+    channel.onmessage = (event) => {
+      const payload = event.data as { type?: string; ok?: boolean } | null;
+      if (payload?.type === 'COMPOSIO_AUTH_COMPLETE' && payload.ok) {
+        clearPendingAuthUrl();
+        if (isConnectorsOpen) {
+          authCompletedWhileOpenRef.current = true;
+        } else if (isLiveMode) {
+          void startLiveSession({
+            withMic: !isMuted && micStatus !== 'denied' && micStatus !== 'unavailable',
+            ...getLiveContextPayload(),
+          });
+        }
+      }
+    };
+    return () => channel.close();
+  }, [
+    clearPendingAuthUrl,
+    getLiveContextPayload,
+    isConnectorsOpen,
+    isLiveMode,
+    isMuted,
+    micStatus,
+    startLiveSession,
+  ]);
 
   useEffect(() => {
     saveThread(messages);
@@ -184,6 +284,38 @@ export default function App() {
   useEffect(() => {
     saveEnabledConnectors(enabledConnectors);
   }, [enabledConnectors]);
+
+  const handleOpenConnectors = useCallback(() => {
+    enabledConnectorsAtModalOpenRef.current = JSON.stringify([...enabledConnectors].sort());
+    authCompletedWhileOpenRef.current = false;
+    setIsConnectorsOpen(true);
+  }, [enabledConnectors]);
+
+  const handleCloseConnectors = useCallback(() => {
+    setIsConnectorsOpen(false);
+    const prevKey = enabledConnectorsAtModalOpenRef.current;
+    const nextKey = JSON.stringify([...enabledConnectors].sort());
+    enabledConnectorsAtModalOpenRef.current = null;
+    const authUpdated = authCompletedWhileOpenRef.current;
+    authCompletedWhileOpenRef.current = false;
+
+    if (isLiveMode && (prevKey !== nextKey || authUpdated)) {
+      if (enabledConnectors.length > 0) {
+        setRecentConnectors(recordRecentConnectors(enabledConnectors));
+      }
+      void startLiveSession({
+        withMic: !isMuted && micStatus !== 'denied' && micStatus !== 'unavailable',
+        ...getLiveContextPayload(),
+      });
+    }
+  }, [
+    enabledConnectors,
+    getLiveContextPayload,
+    isLiveMode,
+    isMuted,
+    micStatus,
+    startLiveSession,
+  ]);
 
   const handleToggleConnector = useCallback((slug: string, enable: boolean) => {
     const clean = slug.trim().toLowerCase();
@@ -270,13 +402,8 @@ export default function App() {
         const trimmed = inputValue.trim();
         if (!trimmed) return;
         setInputValue('');
-        const { contextSummary } = buildContextPayload(messages);
-        const { sessionId, memorySnapshot, pueSnapshot } = getClientMemoryEnvelope(messages);
-        void sendLiveTextPrompt(trimmed, contextSummary, {
-          sessionId,
-          memorySnapshot,
-          pueSnapshot,
-        });
+        const liveContext = getLiveContextPayload();
+        void sendLiveTextPrompt(trimmed, liveContext.contextSummary, liveContext);
         return;
       }
 
@@ -312,6 +439,7 @@ export default function App() {
       isNearBottomRef.current = true;
       setIsLiveMode(false);
       endLiveSession('idle');
+      flushPendingLiveSync({ keepalive: true });
       setIsHomeView(false);
       setMessages([...currentThread, assistantPlaceholder]);
       setIsStreaming(true);
@@ -457,6 +585,7 @@ export default function App() {
           commitClientExperienceTurns(turnsToCommit, 'chat');
           void syncClientMemoryInBackground({
             sessionId: payload.sessionId,
+            userId: miruoUserId,
             turns: turnsToCommit.map((t) => ({
               id: t.id,
               role: t.role,
@@ -493,6 +622,8 @@ export default function App() {
       attachment,
       enabledConnectors,
       endLiveSession,
+      flushPendingLiveSync,
+      getLiveContextPayload,
       inputValue,
       isLiveMode,
       messages,
@@ -538,8 +669,9 @@ export default function App() {
     setIsLiveMode(false);
     setLiveSurface('voice');
     endLiveSession('idle');
+    flushPendingLiveSync({ keepalive: true });
     setIsHomeView(true);
-  }, [endLiveSession]);
+  }, [endLiveSession, flushPendingLiveSync]);
 
   return (
     <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
@@ -718,13 +850,20 @@ export default function App() {
                   <LiveVoiceStage
                     liveState={liveState}
                     isListening={isListening}
+                    isMuted={isMuted}
                     micStatus={micStatus}
                     audioLevel={audioLevel}
                     interimText={interimText}
                     lastAssistantText={lastLiveAssistantText}
                     errorMessage={liveError}
+                    toolStatus={liveToolStatus}
+                    pendingAuthUrl={pendingAuthUrl}
+                    enabledConnectorsCount={enabledConnectors.length}
                     compact={liveSurface === 'keyboard'}
                     onShowKeyboard={() => setLiveSurface('keyboard')}
+                    onToggleMic={toggleMic}
+                    onOpenConnectors={handleOpenConnectors}
+                    onDismissAuthUrl={clearPendingAuthUrl}
                     onStopLive={handleExitLive}
                   />
                   {liveSurface === 'keyboard' && (
@@ -738,6 +877,8 @@ export default function App() {
                         isStreaming={isStreaming}
                         attachment={attachment}
                         onAttach={setAttachment}
+                        onOpenConnectors={handleOpenConnectors}
+                        enabledConnectorsCount={enabledConnectors.length}
                         onFocusStateChange={setIsComposerFocused}
                         showLiveTrigger={false}
                         isLiveMode
@@ -761,7 +902,7 @@ export default function App() {
                   isStreaming={isStreaming}
                   attachment={attachment}
                   onAttach={setAttachment}
-                  onOpenConnectors={() => setIsConnectorsOpen(true)}
+                  onOpenConnectors={handleOpenConnectors}
                   enabledConnectorsCount={enabledConnectors.length}
                   onFocusStateChange={setIsComposerFocused}
                   showLiveTrigger={showEmptyState}
@@ -953,9 +1094,12 @@ export default function App() {
                 isStreaming={isStreaming}
                 attachment={attachment}
                 onAttach={setAttachment}
-                onOpenConnectors={() => setIsConnectorsOpen(true)}
+                onOpenConnectors={handleOpenConnectors}
                 enabledConnectorsCount={enabledConnectors.length}
                 onFocusStateChange={setIsComposerFocused}
+                showLiveTrigger
+                isLiveMode={false}
+                onEnterLive={handleEnterLive}
               />
             </div>
           </div>
@@ -968,7 +1112,7 @@ export default function App() {
         enabledConnectors={enabledConnectors}
         recentConnectors={recentConnectors}
         onToggleConnector={handleToggleConnector}
-        onClose={() => setIsConnectorsOpen(false)}
+        onClose={handleCloseConnectors}
       />
     </div>
   );
