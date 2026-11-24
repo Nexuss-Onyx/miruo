@@ -24,6 +24,7 @@ import {
   executeMiruoLiveTools,
   extractFriendlyGeminiError,
   extractSafeAuthUrlsFromToolResult,
+  getMiruoHealthPayload,
   globalLiveRouter,
   loadMiruoPersonaPrompt,
   requireMiruoApiKey,
@@ -138,8 +139,8 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, liveWs: true });
+  app.get(['/api/health', '/api/version'], (_req, res) => {
+    res.json(getMiruoHealthPayload({ liveWs: true }));
   });
 
   app.post('/api/chat', async (req, res) => {
@@ -184,6 +185,11 @@ async function createServer() {
 
   app.post('/api/live-token', async (req, res) => {
     try {
+      if (req.query.mode === 'tool') {
+        const result = await executeMiruoLiveTools((req.body || {}) as LiveToolRequestBody);
+        res.json(result);
+        return;
+      }
       const result = await createMiruoLiveToken((req.body || {}) as LiveTokenRequestBody);
       res.json(result);
     } catch (err) {

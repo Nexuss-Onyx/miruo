@@ -10,6 +10,14 @@
   },
   "rewrites": [
     {
+      "source": "/api/live-tool",
+      "destination": "/api/live-token?mode=tool"
+    },
+    {
+      "source": "/api/version",
+      "destination": "/api/health"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

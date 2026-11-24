@@ -247,3 +247,13 @@ test('prepareServerTurnContext injects recent turns into live systemInstruction 
   );
 });
 
+test('getMiruoHealthPayload includes version, liveWs, and liveTools status', async () => {
+  const { MIRUO_APP_VERSION, getMiruoHealthPayload } = await import('./miruoApi');
+  const payload = getMiruoHealthPayload({ liveWs: false });
+  assert.equal(payload.ok, true);
+  assert.equal(payload.version, MIRUO_APP_VERSION);
+  assert.equal(payload.liveWs, false);
+  assert.equal(payload.liveTools, true);
+});
+
+

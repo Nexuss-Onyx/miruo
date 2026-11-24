@@ -1648,6 +1648,28 @@ export async function syncMiruoMemory(body: MemorySyncRequestBody = {}) {
   }
 }
 
+export const MIRUO_APP_VERSION = '1.1.0';
+
+export function getMiruoHealthPayload(options: { liveWs: boolean }): {
+  ok: true;
+  version: string;
+  commit: string | null;
+  liveWs: boolean;
+  liveTools: boolean;
+  composioConfigured: boolean;
+} {
+  const rawSha = process.env.VERCEL_GIT_COMMIT_SHA?.trim() || '';
+  const commit = rawSha ? rawSha.slice(0, 7) : null;
+  return {
+    ok: true,
+    version: MIRUO_APP_VERSION,
+    commit,
+    liveWs: options.liveWs,
+    liveTools: true,
+    composioConfigured: isComposioConfigured(),
+  };
+}
+
 export async function applyMiruoPueCorrection(body: PueCorrectionRequestBody = {}) {
   if (!body.correction || typeof body.correction !== 'object' || !body.correction.action) {
     throw new ApiHttpError(400, 'A valid PUE correction action payload is required.');
@@ -1667,4 +1689,5 @@ export async function applyMiruoPueCorrection(body: PueCorrectionRequestBody = {
     throw err;
   }
 }
+
 
