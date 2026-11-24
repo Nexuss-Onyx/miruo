@@ -17,6 +17,8 @@ import {
   stripPueInternalJargon,
   type AssertionStatus,
   type ConfidenceLevel,
+  type ConsolidationCandidateUpdate,
+  type ConsolidationResult,
   type EvidenceEvaluationResult,
   type EvidenceRole,
   type ExtractionCandidate,
@@ -25,7 +27,21 @@ import {
   type UnderstandingEvidence,
   type UnderstandingProposal,
 } from './contracts.js';
+import {
+  runPatternConsolidationWorker,
+  type PatternConsolidationInput,
+} from './consolidatorWorker.js';
 import { runEvidenceEvaluationWorker } from './evaluatorWorker.js';
+import {
+  assertValidAssertionTransition,
+  expireStaleAssertions,
+  normalizeScopeKey,
+  resolveContradictionStrategy,
+  resolveDualTimeline,
+  resolveStatusForGoalState,
+  transitionAssertion,
+  type StaleExpirationOptions,
+} from './lifecycle.js';
 import type {
   UnderstandingCorrection,
   UnderstandingRepository,
@@ -50,6 +66,8 @@ export interface ProfileManagerOptions extends WorkerRuntimeOptions {
   minEvidenceForSelfReflection?: number;
   maxHistoricalEvidence?: number;
   maxRetries?: number;
+  staleLifeContextDays?: number;
+  staleGoalDays?: number;
 }
 
 export type AppliedProfileAction =
@@ -58,6 +76,7 @@ export type AppliedProfileAction =
   | 'retained_uncertain'
   | 'deduplicated'
   | 'superseded'
+  | 'coexisted_scoped'
   | 'blocked_rejected'
   | 'blocked_disabled'
   | 'no_change';
@@ -71,6 +90,15 @@ export interface ProfileUpdateResult {
   supersededAssertionId: string | null;
   addedEvidenceCount: number;
   revision: ProfileRevision | null;
+}
+
+export interface ConsolidateOptions {
+  nowIso?: string;
+  llmCaller?: BackgroundLlmCaller;
+  skipLlmConsolidation?: boolean;
+  staleLifeContextDays?: number;
+  staleGoalDays?: number;
+  recentEvidenceLimit?: number;
 }
 
 function buildAssertionSeed(
@@ -108,29 +136,35 @@ function findMatchingAssertions(
     : undefined;
   const byDeterministicId = existingAssertions.find((a) => a.id === deterministicId);
 
-  const normalizedScope = (overrideScope ?? candidate.contextScope)
-    ? normalizePueKey(overrideScope ?? candidate.contextScope ?? '', 'scoped')
-    : '';
+  const normalizedScope = normalizeScopeKey(overrideScope ?? candidate.contextScope);
 
   const semanticMatches = existingAssertions.filter((a) => {
     if (a.dimension !== candidate.dimension) return false;
     if (a.subjectType !== candidate.subjectType) return false;
     if ((a.subjectId ?? 'self') !== (candidate.subjectId ?? 'self')) return false;
     if (a.key !== candidate.key) return false;
-    const aScope = a.contextScope ? normalizePueKey(a.contextScope, 'scoped') : '';
-    return aScope === normalizedScope;
+    return normalizeScopeKey(a.contextScope) === normalizedScope;
   });
 
   const rejectedMatch =
     (byDeterministicId?.status === 'rejected' ? byDeterministicId : undefined) ??
-    (byTargetId?.status === 'rejected' ? byTargetId : undefined) ??
+    (byTargetId?.status === 'rejected' &&
+    normalizeScopeKey(byTargetId.contextScope) === normalizedScope
+      ? byTargetId
+      : undefined) ??
     semanticMatches.find((a) => a.status === 'rejected');
 
   const activeOrUncertain = semanticMatches.find(
     (a) => a.status === 'active' || a.status === 'uncertain' || a.status === 'candidate',
   );
 
-  const exactMatch = byDeterministicId ?? byTargetId ?? activeOrUncertain;
+  // Only treat targetAssertionId as a direct same-scope match if its scope aligns
+  const scopedTargetIdMatch =
+    byTargetId && normalizeScopeKey(byTargetId.contextScope) === normalizedScope
+      ? byTargetId
+      : undefined;
+
+  const exactMatch = byDeterministicId ?? scopedTargetIdMatch ?? activeOrUncertain;
   const semanticMatch =
     activeOrUncertain ??
     semanticMatches.find((a) => a.status !== 'superseded' && a.status !== 'expired');
@@ -191,6 +225,8 @@ export class UnderstandingProfileManager {
   private readonly minEvidenceForSelfReflection: number;
   private readonly maxHistoricalEvidence: number;
   private readonly maxRetries: number;
+  private readonly staleLifeContextDays?: number;
+  private readonly staleGoalDays?: number;
   private readonly baseWorkerOptions: WorkerRuntimeOptions;
 
   constructor(options: ProfileManagerOptions) {
@@ -206,6 +242,8 @@ export class UnderstandingProfileManager {
     );
     this.maxHistoricalEvidence = Math.max(1, options.maxHistoricalEvidence ?? 12);
     this.maxRetries = Math.max(1, options.maxRetries ?? 2);
+    this.staleLifeContextDays = options.staleLifeContextDays;
+    this.staleGoalDays = options.staleGoalDays;
     this.baseWorkerOptions = {
       ...(options.llmCaller ? { llmCaller: options.llmCaller } : {}),
       ...(options.router ? { router: options.router } : {}),
@@ -240,6 +278,11 @@ export class UnderstandingProfileManager {
       return null;
     }
 
+    // Unresolved contradiction without superseding stays uncertain
+    if (evaluation.outcome === 'contradicted' && evaluation.recommendedAction !== 'supersede') {
+      return 'uncertain';
+    }
+
     // Dimension-aware promotion threshold: behavioral patterns require >= 2 observations
     if (
       candidate.dimension === 'behavioral_patterns' &&
@@ -255,6 +298,17 @@ export class UnderstandingProfileManager {
       totalDistinctSupportingCount < this.minEvidenceForSelfReflection
     ) {
       return 'uncertain';
+    }
+
+    // Goal-state aware status resolution (completed -> expired, postponed -> uncertain, etc.)
+    if (candidate.dimension === 'goals_motivations' && candidate.goalState) {
+      const goalStatus = resolveStatusForGoalState(
+        candidate.goalState,
+        totalDistinctSupportingCount,
+      );
+      if (goalStatus === 'expired' || goalStatus === 'superseded' || goalStatus === 'uncertain') {
+        return goalStatus;
+      }
     }
 
     if (evaluation.outcome === 'supported' || evaluation.outcome === 'refined') {
@@ -549,9 +603,70 @@ export class UnderstandingProfileManager {
       };
     }
 
-    // 3. Determine target assertion & promotion threshold
+    // 3. Contradiction resolution & contextual scoping strategy
+    const conflictDecision = resolveContradictionStrategy({
+      existingAssertions,
+      candidate: proposal.candidate,
+      evaluation,
+    });
+
+    // Protect user-governed assertion from lower-priority contradicting inference
+    if (
+      conflictDecision.disposition === 'protect_user_governed' &&
+      conflictDecision.targetAssertion
+    ) {
+      const protectedTarget = conflictDecision.targetAssertion;
+      const existingEv = await this.repository.getEvidenceForAssertion(
+        cleanUserId,
+        protectedTarget.id,
+      );
+      const addedContradictingEv = buildEvidenceLinks(
+        cleanUserId,
+        protectedTarget.id,
+        [],
+        evaluation.contradictingMemoryIds,
+        evidenceMap,
+        existingEv,
+        nowIso,
+      );
+      let revision: ProfileRevision | null = null;
+      if (addedContradictingEv.length > 0) {
+        revision = await this.repository.commitChanges(cleanUserId, {
+          reason: 'Recorded contradicting observation without overriding user-governed assertion',
+          addedEvidence: addedContradictingEv,
+          proposalUpdates: [{ proposalId: proposal.id, status: 'evaluated' }],
+          nowIso,
+        });
+      } else {
+        await this.repository.markProposalStatus(cleanUserId, proposal.id, 'evaluated', {
+          nowIso,
+        });
+      }
+      return {
+        proposalId: proposal.id,
+        userId: cleanUserId,
+        evaluation,
+        appliedAction: 'no_change',
+        assertion: protectedTarget,
+        supersededAssertionId: null,
+        addedEvidenceCount: addedContradictingEv.length,
+        revision,
+      };
+    }
+
+    // Determine target assertion for in-place update vs new/scoped/superseded creation
+    const isCoexistingScoped = conflictDecision.disposition === 'coexist_scoped';
+    const isSuperseding = conflictDecision.disposition === 'supersede_existing';
     const targetToUpdate =
-      evaluation.recommendedAction === 'supersede' ? undefined : match.exactMatch ?? match.semanticMatch;
+      isCoexistingScoped || isSuperseding
+        ? undefined
+        : match.exactMatch ??
+          match.semanticMatch ??
+          (conflictDecision.targetAssertion &&
+          normalizeScopeKey(conflictDecision.targetAssertion.contextScope) ===
+            normalizeScopeKey(effectiveScope)
+            ? conflictDecision.targetAssertion
+            : undefined);
 
     const existingSupportingIds = targetToUpdate ? targetToUpdate.evidenceIds : [];
     const combinedSupportingIds = Array.from(
@@ -584,7 +699,7 @@ export class UnderstandingProfileManager {
       };
     }
 
-    // 4. Supersede handling (preserving context-scoped coexistence)
+    // 4. Supersede handling (preserving context-scoped coexistence & historical versions)
     const upsertedAssertions: UnderstandingAssertion[] = [];
     const addedEvidence: UnderstandingEvidence[] = [];
     let supersededAssertionId: string | null = null;
@@ -598,29 +713,40 @@ export class UnderstandingProfileManager {
       confidence: evaluation.confidence,
     };
 
-    if (evaluation.recommendedAction === 'supersede' && evaluation.targetAssertionId) {
-      const oldAssertion = existingAssertions.find((a) => a.id === evaluation.targetAssertionId);
-      if (oldAssertion && oldAssertion.status !== 'superseded' && oldAssertion.status !== 'rejected') {
-        const oldScope = oldAssertion.contextScope
-          ? normalizePueKey(oldAssertion.contextScope, 'scoped')
-          : '';
-        const newScope = effectiveScope ? normalizePueKey(effectiveScope, 'scoped') : '';
+    const supersedeCandidate =
+      conflictDecision.targetAssertion ??
+      (evaluation.targetAssertionId
+        ? existingAssertions.find((a) => a.id === evaluation.targetAssertionId)
+        : undefined);
 
-        // Context-dependent coexistence: only supersede if scope matches and new assertion is active
-        if (oldScope === newScope && targetStatus === 'active') {
-          upsertedAssertions.push({
-            ...oldAssertion,
-            status: 'superseded',
-            validUntil: nowIso,
-            updatedAt: nowIso,
-          });
-          supersededAssertionId = oldAssertion.id;
-        }
+    if (
+      isSuperseding &&
+      supersedeCandidate &&
+      supersedeCandidate.status !== 'superseded' &&
+      supersedeCandidate.status !== 'rejected'
+    ) {
+      const oldScope = normalizeScopeKey(supersedeCandidate.contextScope);
+      const newScope = normalizeScopeKey(effectiveScope);
+
+      // Context-dependent coexistence: only supersede if scope matches and new assertion is valid
+      if (oldScope === newScope && (targetStatus === 'active' || targetStatus === 'expired')) {
+        const closedOld = transitionAssertion(supersedeCandidate, {
+          toStatus: 'superseded',
+          nowIso,
+          validUntil: nowIso,
+          ...(supersedeCandidate.dimension === 'goals_motivations'
+            ? { goalState: 'superseded' }
+            : {}),
+        });
+        upsertedAssertions.push(closedOld);
+        supersededAssertionId = supersedeCandidate.id;
       }
     }
 
     // 5. Build or update the primary assertion deterministically
-    if (targetToUpdate && evaluation.recommendedAction !== 'supersede') {
+    if (targetToUpdate && !isSuperseding && !isCoexistingScoped) {
+      assertValidAssertionTransition(targetToUpdate.status, targetStatus);
+
       const existingEv = await this.repository.getEvidenceForAssertion(
         cleanUserId,
         targetToUpdate.id,
@@ -641,14 +767,19 @@ export class UnderstandingProfileManager {
         targetToUpdate.epistemicType === 'user_confirmed' ||
         targetToUpdate.epistemicType === 'user_corrected'
           ? targetToUpdate.epistemicType
-          : targetToUpdate.epistemicType === 'explicit' || candidateToSanitize.epistemicType === 'explicit'
+          : targetToUpdate.epistemicType === 'explicit' ||
+              candidateToSanitize.epistemicType === 'explicit'
             ? 'explicit'
             : 'inferred';
 
       const nextStatus: AssertionStatus =
-        evaluation.outcome === 'contradicted' && evaluation.recommendedAction === 'retain_uncertain'
+        conflictDecision.disposition === 'hold_uncertain' ||
+        (evaluation.outcome === 'contradicted' &&
+          evaluation.recommendedAction === 'retain_uncertain')
           ? 'uncertain'
-          : targetToUpdate.status === 'active' && targetStatus === 'uncertain' && evaluation.outcome !== 'contradicted'
+          : targetToUpdate.status === 'active' &&
+              targetStatus === 'uncertain' &&
+              evaluation.outcome !== 'contradicted'
             ? 'active'
             : targetStatus;
 
@@ -658,6 +789,10 @@ export class UnderstandingProfileManager {
           evaluation.proposedStatement && targetToUpdate.epistemicType !== 'user_corrected'
             ? stripPueInternalJargon(evaluation.proposedStatement)
             : targetToUpdate.statement,
+        ...(candidateToSanitize.goalState
+          ? { goalState: candidateToSanitize.goalState }
+          : {}),
+        ...(nextStatus === 'expired' ? { validUntil: nowIso } : {}),
         epistemicType: preservedEpistemic,
         status: nextStatus,
         confidence:
@@ -700,7 +835,7 @@ export class UnderstandingProfileManager {
       };
     }
 
-    // Create new assertion via Phase 1 sanitizer
+    // Create new assertion via Phase 1 sanitizer + dual-timeline semantics
     const sanitizedOutcome = sanitizeUnderstandingAssertionProposal(candidateToSanitize, {
       userId: cleanUserId,
       evidenceIds: combinedSupportingIds,
@@ -714,8 +849,25 @@ export class UnderstandingProfileManager {
       );
     }
 
+    const firstEvidence = combinedSupportingIds
+      .map((id) => evidenceMap.get(id))
+      .find(Boolean);
+    const dualTimeline = resolveDualTimeline({
+      occurredAt: firstEvidence?.occurredAt,
+      recordedAt: firstEvidence?.occurredAt,
+      firstObservedAt: sanitizedOutcome.sanitized.firstObservedAt,
+      lastSupportedAt: nowIso,
+      validFrom: sanitizedOutcome.sanitized.validFrom,
+      validUntil: sanitizedOutcome.sanitized.validUntil,
+      nowIso,
+    });
+
     const newAssertion: UnderstandingAssertion = {
       ...sanitizedOutcome.sanitized,
+      firstObservedAt: dualTimeline.firstObservedAt,
+      lastSupportedAt: dualTimeline.lastSupportedAt,
+      ...(dualTimeline.validFrom ? { validFrom: dualTimeline.validFrom } : {}),
+      ...(dualTimeline.validUntil ? { validUntil: dualTimeline.validUntil } : {}),
       status: targetStatus,
       ...(supersededAssertionId ? { supersedesAssertionId: supersededAssertionId } : {}),
       // If superseding an assertion with identical deterministic ID seed, keep unique versioned ID
@@ -745,7 +897,9 @@ export class UnderstandingProfileManager {
     const revision = await this.repository.commitChanges(cleanUserId, {
       reason: supersededAssertionId
         ? `Superseded assertion and committed refined understanding`
-        : `Committed ${newAssertion.status} assertion from proposal (${evaluation.outcome})`,
+        : isCoexistingScoped
+          ? `Committed context-scoped assertion alongside general understanding`
+          : `Committed ${newAssertion.status} assertion from proposal (${evaluation.outcome})`,
       upsertedAssertions,
       addedEvidence,
       proposalUpdates: [{ proposalId: proposal.id, status: 'committed' }],
@@ -761,9 +915,11 @@ export class UnderstandingProfileManager {
 
     const appliedAction: AppliedProfileAction = supersededAssertionId
       ? 'superseded'
-      : newAssertion.status === 'uncertain'
-        ? 'retained_uncertain'
-        : 'created';
+      : isCoexistingScoped
+        ? 'coexisted_scoped'
+        : newAssertion.status === 'uncertain'
+          ? 'retained_uncertain'
+          : 'created';
 
     return {
       proposalId: proposal.id,
@@ -774,6 +930,234 @@ export class UnderstandingProfileManager {
       supersededAssertionId,
       addedEvidenceCount: newEv.length,
       revision,
+    };
+  }
+
+  /**
+   * Deterministically reassesses and expires stale life_context / validUntil-bounded
+   * assertions without invoking an LLM.
+   */
+  public async expireStaleContext(
+    userId: string,
+    options: StaleExpirationOptions = {},
+  ): Promise<{ expiredAssertions: UnderstandingAssertion[]; revision: ProfileRevision | null }> {
+    const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+    if (!cleanUserId) {
+      throw new ProfileManagerError('expireStaleContext requires a non-empty userId.');
+    }
+
+    const nowIso =
+      options.nowIso && isValidIsoTimestamp(options.nowIso)
+        ? options.nowIso
+        : this.baseWorkerOptions.nowIso ?? new Date().toISOString();
+
+    const activeOrUncertain = await this.repository.getAssertions(cleanUserId, {
+      includeExpired: false,
+      includeRejected: false,
+      includeSuperseded: false,
+    });
+
+    const expired = expireStaleAssertions(activeOrUncertain, {
+      nowIso,
+      staleLifeContextDays: options.staleLifeContextDays ?? this.staleLifeContextDays,
+      staleGoalDays: options.staleGoalDays ?? this.staleGoalDays,
+    });
+
+    if (expired.length === 0) {
+      return { expiredAssertions: [], revision: null };
+    }
+
+    const revision = await this.repository.commitChanges(cleanUserId, {
+      reason: `Expired ${expired.length} stale or time-bounded understanding assertion(s)`,
+      upsertedAssertions: expired,
+      nowIso,
+    });
+
+    return { expiredAssertions: expired, revision };
+  }
+
+  /**
+   * Runs periodic/triggered Pattern Consolidation & Stale-Context Reassessment,
+   * routing every update and expiration strictly through authoritative ProfileManager writes.
+   */
+  public async consolidate(
+    userId: string,
+    options: ConsolidateOptions = {},
+  ): Promise<ConsolidationResult> {
+    const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+    if (!cleanUserId) {
+      throw new ProfileManagerError('consolidate requires a non-empty userId.');
+    }
+
+    const nowIso =
+      options.nowIso && isValidIsoTimestamp(options.nowIso)
+        ? options.nowIso
+        : this.baseWorkerOptions.nowIso ?? new Date().toISOString();
+
+    // Step 1: Deterministic stale/validUntil expiration pass
+    const deterministicExpiry = await this.expireStaleContext(cleanUserId, {
+      nowIso,
+      staleLifeContextDays: options.staleLifeContextDays,
+      staleGoalDays: options.staleGoalDays,
+    });
+    const expiredSet = new Set<string>(
+      deterministicExpiry.expiredAssertions.map((a) => a.id),
+    );
+
+    if (options.skipLlmConsolidation) {
+      return {
+        updates: [],
+        expiredAssertionIds: Array.from(expiredSet),
+      };
+    }
+
+    const allAssertions = await this.repository.getAssertions(cleanUserId, {
+      includeExpired: true,
+      includeRejected: true,
+      includeSuperseded: true,
+    });
+    const nonRejectedAssertions = allAssertions.filter(
+      (a) => a.status !== 'rejected' && a.status !== 'superseded' && a.status !== 'expired',
+    );
+
+    const referencedIds = Array.from(
+      new Set(nonRejectedAssertions.flatMap((a) => a.evidenceIds)),
+    );
+    const [directEv, recentSearchedEv] = await Promise.all([
+      this.evidenceProvider.getEvidenceByIds(cleanUserId, referencedIds),
+      this.evidenceProvider.searchEvidence(cleanUserId, '', {
+        limit: options.recentEvidenceLimit ?? this.maxHistoricalEvidence,
+      }),
+    ]);
+
+    const evidenceMap = new Map<string, MemoryEvidence>();
+    for (const ev of [...directEv, ...recentSearchedEv]) {
+      if (!evidenceMap.has(ev.memoryId)) {
+        evidenceMap.set(ev.memoryId, ev);
+      }
+    }
+
+    const consolidationInput: PatternConsolidationInput = {
+      userId: cleanUserId,
+      nowIso,
+      assertions: allAssertions,
+      recentEvidence: Array.from(evidenceMap.values()).map((ev) => ({
+        memoryId: ev.memoryId,
+        content: ev.content,
+        occurredAt: ev.occurredAt,
+        sourceType: ev.sourceType,
+      })),
+    };
+
+    const workerResult = await runPatternConsolidationWorker(consolidationInput, {
+      ...this.baseWorkerOptions,
+      ...(options.llmCaller ? { llmCaller: options.llmCaller } : {}),
+      nowIso,
+    });
+
+    // Step 2: Apply LLM-identified expired assertions safely through ProfileManager
+    const toExpireAssertions: UnderstandingAssertion[] = [];
+    for (const expId of workerResult.expiredAssertionIds) {
+      if (expiredSet.has(expId)) continue;
+      const target = allAssertions.find((a) => a.id === expId);
+      if (
+        !target ||
+        target.status === 'rejected' ||
+        target.status === 'expired' ||
+        target.status === 'superseded'
+      ) {
+        continue;
+      }
+      toExpireAssertions.push(
+        transitionAssertion(target, {
+          toStatus: 'expired',
+          nowIso,
+          validUntil: target.validUntil ?? nowIso,
+        }),
+      );
+      expiredSet.add(expId);
+    }
+
+    if (toExpireAssertions.length > 0) {
+      await this.repository.commitChanges(cleanUserId, {
+        reason: `Consolidated ${toExpireAssertions.length} outdated life/goal assertion(s)`,
+        upsertedAssertions: toExpireAssertions,
+        nowIso,
+      });
+    }
+
+    // Step 3: Route each consolidation candidate update strictly through applyEvaluation()
+    const settings = await this.repository.getSettings(cleanUserId);
+    const committedUpdates: ConsolidationCandidateUpdate[] = [];
+
+    for (const update of workerResult.updates) {
+      if (settings.disabledDimensions.includes(update.dimension)) continue;
+      if (update.recommendedAction === 'no_change') continue;
+
+      const candidate: ExtractionCandidate = {
+        dimension: update.dimension,
+        key: update.key,
+        statement: update.statement,
+        epistemicType: update.epistemicType,
+        subjectType: update.subjectType,
+        ...(update.subjectId ? { subjectId: update.subjectId } : {}),
+        ...(update.contextScope ? { contextScope: update.contextScope } : {}),
+        ...(update.goalState ? { goalState: update.goalState } : {}),
+        sourceMemoryIds: update.evidenceMemoryIds,
+        confidence: update.confidence,
+        reasoningSummary: update.explanation,
+      };
+
+      const idempotencyKey = `${cleanUserId}::consolidate::${update.dimension}::${update.key}::${nowIso}`;
+      const propId = createPueDeterministicId('proposal', idempotencyKey);
+
+      const proposal: UnderstandingProposal = {
+        id: propId,
+        userId: cleanUserId,
+        idempotencyKey,
+        candidate,
+        relatedMemoryIds: [...update.evidenceMemoryIds],
+        status: 'pending',
+        promptVersion: 'pue_consolidator_v1',
+        modelVersion: 'gemini-flash-lite-router',
+        retryCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      await this.repository.createProposal(proposal);
+
+      const syntheticEval: EvidenceEvaluationResult = {
+        outcome:
+          update.recommendedAction === 'retain_uncertain' ? 'partially_supported' : 'supported',
+        confidence: update.confidence,
+        supportingMemoryIds: [...update.evidenceMemoryIds],
+        contradictingMemoryIds: [],
+        proposedStatement: update.statement,
+        recommendedAction: update.recommendedAction,
+        ...(update.supersedesAssertionIds?.[0]
+          ? { targetAssertionId: update.supersedesAssertionIds[0] }
+          : {}),
+        ...(update.contextScope ? { contextScope: update.contextScope } : {}),
+        explanation: update.explanation,
+      };
+
+      const applied = await this.applyEvaluation(
+        cleanUserId,
+        proposal,
+        syntheticEval,
+        evidenceMap,
+        nowIso,
+      );
+
+      if (applied.appliedAction !== 'blocked_rejected' && applied.appliedAction !== 'no_change') {
+        committedUpdates.push(update);
+      }
+    }
+
+    return {
+      updates: committedUpdates,
+      expiredAssertionIds: Array.from(expiredSet),
     };
   }
 

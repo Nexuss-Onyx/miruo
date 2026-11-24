@@ -64,15 +64,15 @@
 ## Phase 4 (P3.4) — Temporal Evolution, Contradiction Resolution & Pattern Consolidation
 **Goal:** Enable historical continuity, non-destructive contradiction resolution, background consolidation, and resilient queue/retry/dead-letter handling.
 
-- [ ] **4.1 Assertion Lifecycle & Dual-Timeline Semantics (`src/pue/lifecycle.ts`)**
+- [x] **4.1 Assertion Lifecycle & Dual-Timeline Semantics (`src/pue/lifecycle.ts`)**
   - Implement full state transitions (`candidate` → `uncertain` / `rejected` / `active` → `superseded` / `expired`) with distinct timestamps (`occurredAt`, `recordedAt`, `firstObservedAt`, `lastSupportedAt`, `validFrom`, `validUntil`).
   - Implement stale-context reassessment/expiration for `life_context` and goal transitions (`planned`, `active`, `postponed`, `completed`, `abandoned`/`superseded`) preserving historical versions.
-- [ ] **4.2 Contradiction Resolution & Contextual Scoping (`src/pue/profileManager.ts`, `src/pue/lifecycle.ts`)**
+- [x] **4.2 Contradiction Resolution & Contextual Scoping (`src/pue/profileManager.ts`, `src/pue/lifecycle.ts`)**
   - Handle conflicting signals without blind overwrites: preserve general vs context-dependent `preferences` side-by-side when scoped (e.g., general independent preference + project-specific collaboration preference), mark genuine replacements as `superseded`, and hold unresolved conflicts as `uncertain`.
-- [ ] **4.3 Personal Pattern Consolidation Worker & Resilient Coordinator (`src/pue/consolidatorWorker.ts`, `src/pue/coordinator.ts`)**
+- [x] **4.3 Personal Pattern Consolidation Worker & Resilient Coordinator (`src/pue/consolidatorWorker.ts`, `src/pue/coordinator.ts`)**
   - Implement periodic/triggered `Personal Pattern and Consolidation Worker` detecting repeated multi-episode evidence, evolving preferences, outdated situations, duplicate assertions, and optional `self_reflection` insights — all committed strictly via `UnderstandingProfileManager`.
   - Add `PueBackgroundCoordinator` supporting non-blocking async queuing (Node `server.ts`) and bounded serverless sync (Vercel), with bounded retries, at-least-once idempotency, and dead-letter state recording when v2/LLM/repo operations fail.
-- [ ] **4.4 Unit Tests (`src/pue/consolidation.test.ts`)**
+- [x] **4.4 Unit Tests (`src/pue/consolidation.test.ts`)**
   - Verify historical superseding, context-dependent preference coexistence, behavioral pattern promotion only after multiple independent observations, stale context expiration, and retry/dead-letter safety.
 
 ---

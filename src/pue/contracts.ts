@@ -358,6 +358,8 @@ export interface ConsolidationCandidateUpdate {
   epistemicType: Extract<EpistemicType, 'explicit' | 'inferred'>;
   subjectType: SubjectType;
   subjectId?: string;
+  contextScope?: string;
+  goalState?: GoalLifecycleState;
   confidence: ConfidenceLevel;
   evidenceMemoryIds: string[];
   supersedesAssertionIds?: string[];
