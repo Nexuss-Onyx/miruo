@@ -20,6 +20,7 @@ import {
   runServerMemorySync,
 } from '../memory/serverMemory.js';
 import type { MemoryStoreSnapshot } from '../memory/store.js';
+import type { PueRepositorySnapshot } from '../pue/transport.js';
 
 export interface IncomingAttachment {
   mimeType: string;
@@ -40,6 +41,7 @@ export interface ChatRequestBody {
   contextSummary?: string;
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
   deepRecall?: boolean;
 }
 
@@ -55,6 +57,7 @@ export interface LiveTokenRequestBody {
   excludeModels?: string[];
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
   queryText?: string;
 }
 
@@ -62,6 +65,7 @@ export interface MemorySyncRequestBody {
   sessionId?: string;
   turns?: CoordinatorTurnInput[];
   memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
   forceConsolidation?: boolean;
   forceSynthesis?: boolean;
   forceAudit?: boolean;
@@ -516,13 +520,14 @@ export async function createChatSseStream(
     ? Object.keys(body.memorySnapshot.memories).length
     : 0;
 
-  const { sessionId, packed } = await prepareServerTurnContext({
+  const { sessionId, packed, pueSnapshot } = await prepareServerTurnContext({
     sessionId: body.sessionId,
     channelMode: 'chat',
     baseSystemInstruction: loadMiruoPersonaPrompt(),
     messages,
     contextSummary: body.contextSummary,
     memorySnapshot: body.memorySnapshot,
+    pueSnapshot: body.pueSnapshot,
     deepRecall: body.deepRecall,
     ...(memoryCount > 40 || body.deepRecall
       ? {
@@ -690,6 +695,7 @@ export async function createChatSseStream(
             `data: ${JSON.stringify({
               done: true,
               memorySnapshot: updatedSnapshot,
+              pueSnapshot,
               traceId,
             })}\n\n`,
           ),
@@ -929,6 +935,7 @@ export async function createMiruoLiveToken(
     baseSystemInstruction: loadMiruoPersonaPrompt(),
     contextSummary: body.contextSummary,
     memorySnapshot: body.memorySnapshot,
+    pueSnapshot: body.pueSnapshot,
     queryText: body.queryText,
   });
   const systemInstruction = packed.systemInstruction;
@@ -1051,6 +1058,7 @@ export async function syncMiruoMemory(body: MemorySyncRequestBody = {}) {
     sessionId: body.sessionId,
     turns: Array.isArray(body.turns) ? body.turns : [],
     memorySnapshot: body.memorySnapshot,
+    pueSnapshot: body.pueSnapshot,
     forceConsolidation: body.forceConsolidation,
     forceSynthesis: body.forceSynthesis,
     forceAudit: body.forceAudit,

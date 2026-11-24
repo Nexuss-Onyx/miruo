@@ -15,6 +15,7 @@ import { LiveVoiceStage } from './components/LiveVoiceStage';
 import { useLiveStream } from './hooks/useLiveStream';
 import {
   applyIncomingMemorySnapshot,
+  applyIncomingPueSnapshot,
   buildContextPayload,
   buildHierarchicalContextPayload,
   commitClientExperienceTurns,
@@ -102,9 +103,18 @@ export default function App() {
     }
   }, []);
 
-  const handleLiveMemorySync = useCallback((snapshot: Parameters<typeof applyIncomingMemorySnapshot>[0]) => {
-    applyIncomingMemorySnapshot(snapshot);
-  }, []);
+  const handleLiveMemorySync = useCallback(
+    (
+      snapshot: Parameters<typeof applyIncomingMemorySnapshot>[0],
+      pueSnapshot?: Parameters<typeof applyIncomingPueSnapshot>[0],
+    ) => {
+      applyIncomingMemorySnapshot(snapshot);
+      if (pueSnapshot) {
+        applyIncomingPueSnapshot(pueSnapshot);
+      }
+    },
+    [],
+  );
 
   const {
     liveState,
@@ -129,8 +139,14 @@ export default function App() {
     setLiveSurface('voice');
     setIsLiveMode(true);
     const { contextSummary } = buildContextPayload(messages);
-    const { sessionId, memorySnapshot } = getClientMemoryEnvelope(messages);
-    void startLiveSession({ withMic: true, contextSummary, sessionId, memorySnapshot });
+    const { sessionId, memorySnapshot, pueSnapshot } = getClientMemoryEnvelope(messages);
+    void startLiveSession({
+      withMic: true,
+      contextSummary,
+      sessionId,
+      memorySnapshot,
+      pueSnapshot,
+    });
   }, [messages, startLiveSession]);
 
   const handleExitLive = useCallback(() => {
@@ -219,8 +235,12 @@ export default function App() {
         if (!trimmed) return;
         setInputValue('');
         const { contextSummary } = buildContextPayload(messages);
-        const { sessionId, memorySnapshot } = getClientMemoryEnvelope(messages);
-        void sendLiveTextPrompt(trimmed, contextSummary, { sessionId, memorySnapshot });
+        const { sessionId, memorySnapshot, pueSnapshot } = getClientMemoryEnvelope(messages);
+        void sendLiveTextPrompt(trimmed, contextSummary, {
+          sessionId,
+          memorySnapshot,
+          pueSnapshot,
+        });
         return;
       }
 
@@ -314,6 +334,7 @@ export default function App() {
               done?: boolean;
               error?: string;
               memorySnapshot?: unknown;
+              pueSnapshot?: unknown;
             };
 
             if (parsed.error) {
@@ -328,6 +349,9 @@ export default function App() {
             }
             if (parsed.memorySnapshot) {
               applyIncomingMemorySnapshot(parsed.memorySnapshot);
+            }
+            if (parsed.pueSnapshot) {
+              applyIncomingPueSnapshot(parsed.pueSnapshot);
             }
           }
         }

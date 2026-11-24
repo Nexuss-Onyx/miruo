@@ -10,6 +10,14 @@ import {
   isValidMemorySnapshot,
   mergeMemorySnapshots,
 } from '../memory/transport';
+import { BrowserStorageUnderstandingRepository } from '../pue/repository';
+import {
+  buildCompactPueTransportSnapshot,
+  createEmptyPueSnapshot,
+  isValidPueSnapshot,
+  mergePueSnapshots,
+  type PueRepositorySnapshot,
+} from '../pue/transport';
 
 export type MessageRole = 'user' | 'assistant';
 
@@ -52,6 +60,7 @@ export interface ContextPayload {
   contextSummary: string;
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
 }
 
 export const STREAM_STORAGE_KEY = 'miruo_stream_v1';
@@ -320,12 +329,20 @@ export function saveTheme(theme: ThemePolarity): void {
 }
 
 let sharedBrowserMemoryAdapter: BrowserStorageMemoryStoreAdapter | null = null;
+let sharedBrowserPueRepository: BrowserStorageUnderstandingRepository | null = null;
 
 function getBrowserMemoryAdapter(): BrowserStorageMemoryStoreAdapter {
   if (!sharedBrowserMemoryAdapter) {
     sharedBrowserMemoryAdapter = new BrowserStorageMemoryStoreAdapter();
   }
   return sharedBrowserMemoryAdapter;
+}
+
+function getBrowserPueRepository(): BrowserStorageUnderstandingRepository {
+  if (!sharedBrowserPueRepository) {
+    sharedBrowserPueRepository = new BrowserStorageUnderstandingRepository();
+  }
+  return sharedBrowserPueRepository;
 }
 
 export function getClientMemorySessionId(): string {
@@ -344,9 +361,36 @@ export function getClientMemorySessionId(): string {
   return DEFAULT_STREAM_SESSION_ID;
 }
 
+export function getClientPueSnapshot(): PueRepositorySnapshot {
+  try {
+    const repo = getBrowserPueRepository();
+    return buildCompactPueTransportSnapshot(repo.readSnapshot());
+  } catch {
+    return createEmptyPueSnapshot();
+  }
+}
+
+export function applyIncomingPueSnapshot(incoming: unknown): PueRepositorySnapshot | null {
+  if (!isValidPueSnapshot(incoming)) {
+    return null;
+  }
+  try {
+    const repo = getBrowserPueRepository();
+    const merged = mergePueSnapshots(repo.readSnapshot(), incoming);
+    repo.writeSnapshot(merged);
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
 export function getClientMemoryEnvelope(
   messages: readonly ChatMessage[] = [],
-): { sessionId: string; memorySnapshot: MemoryStoreSnapshot } {
+): {
+  sessionId: string;
+  memorySnapshot: MemoryStoreSnapshot;
+  pueSnapshot: PueRepositorySnapshot;
+} {
   const sessionId = getClientMemorySessionId();
   const adapter = getBrowserMemoryAdapter();
   const controller = new MemoryController(adapter);
@@ -356,6 +400,7 @@ export function getClientMemoryEnvelope(
   return {
     sessionId,
     memorySnapshot: buildCompactMemoryTransportSnapshot(controller.getSnapshot()),
+    pueSnapshot: getClientPueSnapshot(),
   };
 }
 
@@ -368,7 +413,7 @@ export function buildHierarchicalContextPayload(
     (m) => !m.isError && (m.content.trim().length > 0 || Boolean(m.attachment)),
   );
   const recentSlice = valid.length <= maxRecentTurns ? valid : valid.slice(valid.length - maxRecentTurns);
-  const { sessionId, memorySnapshot } = getClientMemoryEnvelope(valid);
+  const { sessionId, memorySnapshot, pueSnapshot } = getClientMemoryEnvelope(valid);
 
   return {
     messages: recentSlice.map((m) => ({
@@ -389,6 +434,7 @@ export function buildHierarchicalContextPayload(
     contextSummary: base.contextSummary,
     sessionId,
     memorySnapshot,
+    pueSnapshot,
   };
 }
 
@@ -478,6 +524,7 @@ export async function syncClientMemoryInBackground(params: {
   const sessionId = params.sessionId ?? getClientMemorySessionId();
   const adapter = getBrowserMemoryAdapter();
   const memorySnapshot = buildCompactMemoryTransportSnapshot(adapter.readSnapshot());
+  const pueSnapshot = getClientPueSnapshot();
 
   try {
     const response = await fetch('/api/memory-sync', {
@@ -487,12 +534,19 @@ export async function syncClientMemoryInBackground(params: {
         sessionId,
         turns: params.turns,
         memorySnapshot,
+        pueSnapshot,
       }),
     });
     if (!response.ok) return;
-    const data = (await response.json()) as { memorySnapshot?: unknown };
+    const data = (await response.json()) as {
+      memorySnapshot?: unknown;
+      pueSnapshot?: unknown;
+    };
     if (data?.memorySnapshot) {
       applyIncomingMemorySnapshot(data.memorySnapshot);
+    }
+    if (data?.pueSnapshot) {
+      applyIncomingPueSnapshot(data.pueSnapshot);
     }
   } catch {
     // Background memory sync is strictly silent and non-blocking

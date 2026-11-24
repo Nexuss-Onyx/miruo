@@ -34,6 +34,7 @@ import {
   runServerMemorySync,
 } from './src/memory/serverMemory.js';
 import type { MemoryStoreSnapshot } from './src/memory/store.js';
+import type { PueRepositorySnapshot } from './src/pue/transport.js';
 import {
   estimateAudioChunkTokens,
   estimateTextTokens,
@@ -55,6 +56,7 @@ interface StartSessionPayload {
   contextSummary?: string;
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
 }
 
 interface CycleModelPayload {
@@ -63,6 +65,7 @@ interface CycleModelPayload {
   contextSummary?: string;
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
 }
 
 interface AudioPayload {
@@ -76,6 +79,7 @@ interface TextPayload {
   contextSummary?: string;
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
+  pueSnapshot?: PueRepositorySnapshot;
 }
 
 interface StopPayload {
@@ -206,6 +210,7 @@ async function createServer() {
     let lastContextSummary = '';
     let lastSessionId = 'default_stream';
     let lastMemorySnapshot: MemoryStoreSnapshot | undefined;
+    let lastPueSnapshot: PueRepositorySnapshot | undefined;
     let turnInputTranscript = '';
     let turnOutputTranscript = '';
     let turnSeq = 0;
@@ -259,14 +264,17 @@ async function createServer() {
         sessionId: lastSessionId,
         turns,
         memorySnapshot: lastMemorySnapshot,
+        pueSnapshot: lastPueSnapshot,
         queued: true,
         nowIso,
       })
         .then((synced) => {
           lastMemorySnapshot = synced.memorySnapshot;
+          lastPueSnapshot = synced.pueSnapshot;
           sendSafe(clientWs, {
             type: 'memory_sync',
             memorySnapshot: synced.memorySnapshot,
+            pueSnapshot: synced.pueSnapshot,
           });
         })
         .catch(() => {
@@ -303,10 +311,12 @@ async function createServer() {
         baseSystemInstruction: loadMiruoPersonaPrompt(),
         contextSummary,
         memorySnapshot: lastMemorySnapshot,
+        pueSnapshot: lastPueSnapshot,
         ...(replayText ? { queryText: replayText } : {}),
       });
       lastSessionId = prepared.sessionId;
       lastMemorySnapshot = prepared.snapshot;
+      lastPueSnapshot = prepared.pueSnapshot;
       const systemInstruction = prepared.packed.systemInstruction;
       const discoveredBidiModels = await discoverBidiLiveModels(apiKey);
       const candidates = buildOrderedLiveModelCandidates({
@@ -544,6 +554,9 @@ async function createServer() {
         if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
           lastMemorySnapshot = msg.memorySnapshot;
         }
+        if (msg.pueSnapshot && msg.pueSnapshot.schemaVersion === 1) {
+          lastPueSnapshot = msg.pueSnapshot;
+        }
 
         const cycleStep = typeof msg.cycleStep === 'number' ? msg.cycleStep : 0;
 
@@ -577,6 +590,9 @@ async function createServer() {
         }
         if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
           lastMemorySnapshot = msg.memorySnapshot;
+        }
+        if (msg.pueSnapshot && msg.pueSnapshot.schemaVersion === 1) {
+          lastPueSnapshot = msg.pueSnapshot;
         }
 
         isClosing = true;
@@ -644,6 +660,9 @@ async function createServer() {
         }
         if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
           lastMemorySnapshot = msg.memorySnapshot;
+        }
+        if (msg.pueSnapshot && msg.pueSnapshot.schemaVersion === 1) {
+          lastPueSnapshot = msg.pueSnapshot;
         }
 
         try {

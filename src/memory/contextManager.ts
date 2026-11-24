@@ -22,6 +22,11 @@ import {
   formatWorkspaceContextBlock,
   shouldExpandForDeepRecall,
 } from './workspace.js';
+import type { UnderstandingContext } from '../pue/contracts.js';
+import {
+  buildPersonalUnderstandingContext,
+  type BuiltPersonalUnderstandingContext,
+} from '../pue/contextBuilder.js';
 
 export interface ConversationTurnInput {
   id?: string;
@@ -73,6 +78,9 @@ export interface PackContextOptions {
   deepRecall?: boolean;
   policy?: ContextBudgetPolicy;
   providerAccounting?: ProviderTokenAccounting;
+  personalUnderstandingContext?: UnderstandingContext;
+  personalUnderstandingGuidance?: string;
+  maxPersonalUnderstandingTokens?: number;
   nowIso?: string;
 }
 
@@ -271,6 +279,7 @@ function composeSystemInstruction(
   baseSystemInstruction: string,
   channelMode: 'chat' | 'live',
   workspaceBlock: string,
+  personalUnderstandingBlock: string = '',
 ): string {
   const sections = [baseSystemInstruction.trim()];
   if (channelMode === 'live') {
@@ -285,6 +294,10 @@ function composeSystemInstruction(
 
   if (workspaceBlock.trim()) {
     sections.push(`Continuity notes from earlier in this lifelong conversation:\n${workspaceBlock.trim()}`);
+  }
+
+  if (personalUnderstandingBlock.trim()) {
+    sections.push(personalUnderstandingBlock.trim());
   }
 
   return sections.filter(Boolean).join('\n\n');
@@ -342,8 +355,30 @@ export function packInferenceContext(
   );
   let recentPacked = packRecentConversationTurns(options.recentTurns, recentBudget);
 
+  // Assemble optional compact Layer L4 PUE Personal Understanding block
+  const defaultPueCap = channelMode === 'live' ? 500 : 750;
+  let pueMaxTokens =
+    typeof options.maxPersonalUnderstandingTokens === 'number' &&
+    Number.isFinite(options.maxPersonalUnderstandingTokens)
+      ? Math.max(0, Math.trunc(options.maxPersonalUnderstandingTokens))
+      : defaultPueCap;
+
+  const buildPue = (budget: number): BuiltPersonalUnderstandingContext =>
+    buildPersonalUnderstandingContext(options.personalUnderstandingContext, {
+      maxTokens: budget,
+      mode: channelMode,
+      guidancePrompt: options.personalUnderstandingGuidance,
+    });
+
+  let pueBuilt = buildPue(
+    Math.min(pueMaxTokens, Math.max(0, ceilingAfterSystemAndOutput - recentPacked.usedTokens)),
+  );
+
   // Assemble Components A, B, C under slot budgets (shedding proportionally if ceiling is tight)
-  const remainingForWmw = Math.max(0, ceilingAfterSystemAndOutput - recentPacked.usedTokens);
+  const remainingForWmw = Math.max(
+    0,
+    ceilingAfterSystemAndOutput - recentPacked.usedTokens - pueBuilt.tokenEstimate,
+  );
   const coreBudget = Math.min(policy.slots.coreMemory, Math.floor(remainingForWmw * 0.4));
   const manifestBudget = Math.min(policy.slots.navigationManifest, Math.floor(remainingForWmw * 0.25));
   const sessionBudget = Math.min(policy.slots.sessionMemory, Math.floor(remainingForWmw * 0.25));
@@ -378,6 +413,7 @@ export function packInferenceContext(
   // Compute Component D budget honoring normal 25K-40K target OR deep recall expansion up to 185K ceiling
   const fixedNonD =
     baseSystemTokens +
+    pueBuilt.tokenEstimate +
     coreMemory.tokenEstimate +
     navigationManifest.tokenEstimate +
     sessionMemory.tokenEstimate +
@@ -415,11 +451,13 @@ export function packInferenceContext(
     options.baseSystemInstruction,
     channelMode,
     workspaceBlock,
+    pueBuilt.text,
   );
 
   const computeTotalTokens = (
     sysInstr: string,
     turnsTokens: number,
+    pueTokens: number,
   ): { total: number; breakdown: ContextBudgetSlots } => {
     const sysOnly = baseSystemTokens;
     const coreT = workspace.coreMemory.tokenEstimate;
@@ -427,11 +465,11 @@ export function packInferenceContext(
     const sessT = workspace.sessionMemory.tokenEstimate;
     const retT = workspace.retrievedPayload.tokenEstimate;
     const formattedSysTokens = estimateCalibratedTokens(sysInstr);
-    // Use whichever is higher between formatted system instruction and sum of base + WMW tokens,
+    // Use whichever is higher between formatted system instruction and sum of base + WMW + PUE tokens,
     // ensuring accounting never undercounts formatted text overhead.
     const effectiveInputWmwPlusSys = Math.max(
       formattedSysTokens,
-      sysOnly + coreT + manT + sessT + retT,
+      sysOnly + pueTokens + coreT + manT + sessT + retT,
     );
     const total = effectiveInputWmwPlusSys + turnsTokens + outputReserve;
     return {
@@ -442,13 +480,17 @@ export function packInferenceContext(
         navigationManifest: manT,
         sessionMemory: sessT,
         recentConversation: turnsTokens,
-        retrievedMemories: retT,
+        retrievedMemories: retT + pueTokens,
         outputReservation: outputReserve,
       },
     };
   };
 
-  let measured = computeTotalTokens(fullSystemInstruction, recentPacked.usedTokens);
+  let measured = computeTotalTokens(
+    fullSystemInstruction,
+    recentPacked.usedTokens,
+    pueBuilt.tokenEstimate,
+  );
   const droppedRecordIds = [...assembledD.droppedRecordIds];
 
   // Progressive hard-ceiling enforcement loop (unbreakable <= 185,000 invariant)
@@ -468,6 +510,9 @@ export function packInferenceContext(
         if (!droppedRecordIds.includes(droppedId)) droppedRecordIds.push(droppedId);
       }
       workspace = { ...workspace, retrievedPayload: assembledD.payload };
+    } else if (pueBuilt.tokenEstimate > 0) {
+      pueMaxTokens = Math.max(0, pueBuilt.tokenEstimate - excess - 16);
+      pueBuilt = buildPue(pueMaxTokens);
     } else if (workspace.navigationManifest.tokenEstimate > 180) {
       navigationManifest = assembleBoundedNavigationManifest(
         snapshot,
@@ -492,15 +537,16 @@ export function packInferenceContext(
       const nextTurnBudget = Math.max(32, recentPacked.usedTokens - excess);
       recentPacked = packRecentConversationTurns(options.recentTurns, nextTurnBudget);
     } else {
-      // Absolute last resort: drop formatted workspace block and clip base system prompt if it alone breaches ceiling
+      // Absolute last resort: drop formatted workspace/PUE blocks and clip base system prompt if it alone breaches ceiling
       workspaceBlock = '';
+      pueBuilt = buildPue(0);
       const maxSysAllowed = Math.max(
         32,
         policy.hardCeilingTokens - recentPacked.usedTokens - outputReserve,
       );
       const clippedBase = truncateContentToTokens(options.baseSystemInstruction, maxSysAllowed);
       fullSystemInstruction = clippedBase;
-      measured = computeTotalTokens(fullSystemInstruction, recentPacked.usedTokens);
+      measured = computeTotalTokens(fullSystemInstruction, recentPacked.usedTokens, 0);
       if (measured.total > policy.hardCeilingTokens) {
         measured = {
           ...measured,
@@ -519,8 +565,13 @@ export function packInferenceContext(
       options.baseSystemInstruction,
       channelMode,
       workspaceBlock,
+      pueBuilt.text,
     );
-    measured = computeTotalTokens(fullSystemInstruction, recentPacked.usedTokens);
+    measured = computeTotalTokens(
+      fullSystemInstruction,
+      recentPacked.usedTokens,
+      pueBuilt.tokenEstimate,
+    );
   }
 
   return {

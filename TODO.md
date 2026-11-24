@@ -80,16 +80,16 @@
 ## Phase 5 (P3.5) — Retrieval Service, Context Builder & Conversational Integration (Zero UI Changes)
 **Goal:** Retrieve compact, intent-relevant personal understanding during text and voice inference and wire non-blocking PUE background execution into MIRUO's live pipelines with zero UI changes.
 
-- [ ] **5.1 Understanding Retrieval Service (`src/pue/retriever.ts`)**
+- [x] **5.1 Understanding Retrieval Service (`src/pue/retriever.ts`)**
   - Implement `PersonalUnderstandingService.retrieveRelevantUnderstanding` scoring assertions by query/intent relevance, dimension affinity, evidence quality, epistemic status (`user_confirmed` / `user_corrected` / `explicit` prioritized over `inferred`), recency, temporal validity, contradiction status, and sensitivity policy.
   - Exclude `rejected`, `superseded`, `expired`, and unresolved `uncertain` assertions from established active context.
-- [ ] **5.2 Personal Context Builder (`src/pue/contextBuilder.ts`)**
+- [x] **5.2 Personal Context Builder (`src/pue/contextBuilder.ts`)**
   - Build compact, bounded `WorkingContext` packages distinguishing explicit/confirmed truths from cautious inferences, embedding anti-overstatement instructions and treating stored statements strictly as data (anti-prompt-injection).
   - Integrate cleanly into MIRUO's Layer L4 context packing (`src/memory/contextManager.ts` / `src/memory/serverMemory.ts`) within the existing `185,000` token ceiling while keeping `MIRUO_PERSONA.md` intact as the primary system constitution.
-- [ ] **5.3 Foreground Chat & Live Voice Plumbing (`src/server/miruoApi.ts`, `server.ts`, `api/*`, `src/utils/thread.ts`, `src/hooks/useLiveStream.ts`, `src/App.tsx`)**
+- [x] **5.3 Foreground Chat & Live Voice Plumbing (`src/server/miruoApi.ts`, `server.ts`, `api/*`, `src/utils/thread.ts`, `src/hooks/useLiveStream.ts`, `src/App.tsx`)**
   - Perform read-only PUE context retrieval during `POST /api/chat`, `POST /api/live-token`, and `/live` WS turn setup (never blocking conversational latency on background extraction).
   - Trigger async/post-turn PUE signal extraction + evaluation + consolidation cleanly via Node background queue (`/live` `turn_complete`, Chat post-stream) and Vercel sync endpoint (`/api/memory-sync` + compact client snapshot transport), ensuring **zero UI/JSX/CSS changes**.
-- [ ] **5.4 Unit & Integration Tests (`src/pue/retrieval.test.ts`)**
+- [x] **5.4 Unit & Integration Tests (`src/pue/retrieval.test.ts`)**
   - Verify relevant-only retrieval, unrelated record exclusion, `superseded`/`rejected` suppression, prompt-size caps inside 185K inference budget, and non-blocking conversation fallback when PUE storage is unavailable.
 
 ---

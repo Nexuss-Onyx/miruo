@@ -28,6 +28,8 @@ import {
 } from './workers.js';
 import type { TierModelConfig, TieredRateAwareRouter } from '../../lucy-ai/src/lib/rateRouter.js';
 
+import type { UnderstandingContext } from '../pue/contracts.js';
+
 export interface CoordinatorTurnInput {
   id?: string;
   role: 'user' | 'assistant' | 'event';
@@ -47,6 +49,9 @@ export interface PrepareTurnContextInput {
   recentTurns: readonly ConversationTurnInput[];
   queryText?: string;
   deepRecall?: boolean;
+  personalUnderstandingContext?: UnderstandingContext;
+  personalUnderstandingGuidance?: string;
+  maxPersonalUnderstandingTokens?: number;
   nowIso?: string;
 }
 
@@ -193,6 +198,15 @@ export class BackgroundMemoryCoordinator {
       queryText,
       retrievalQuery,
       deepRecall: input.deepRecall,
+      ...(input.personalUnderstandingContext
+        ? { personalUnderstandingContext: input.personalUnderstandingContext }
+        : {}),
+      ...(input.personalUnderstandingGuidance
+        ? { personalUnderstandingGuidance: input.personalUnderstandingGuidance }
+        : {}),
+      ...(typeof input.maxPersonalUnderstandingTokens === 'number'
+        ? { maxPersonalUnderstandingTokens: input.maxPersonalUnderstandingTokens }
+        : {}),
       nowIso,
     });
 
