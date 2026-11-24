@@ -26,15 +26,15 @@
 ## Phase 2 — Persistent Storage Engine (L0 / L1 / L2 & Temporal Tree) + Memory Controller
 **Goal:** Implement the deterministic storage engine and transactional single-writer `MemoryController` before adding autonomous LLM workers.
 
-- [ ] **2.1 Storage Adapter Interface & Local/Portable Engine (`src/memory/store.ts`)**
+- [x] **2.1 Storage Adapter Interface & Local/Portable Engine (`src/memory/store.ts`)**
   - Implement `MemoryStoreAdapter` with atomic read/write snapshots for L0 Experience Archive, L1 Metadata Index, L2 Knowledge Records, and Temporal Tree nodes (`day` → `week` → `month` → `year`).
   - Provide an in-memory + persistent JSON/IndexedDB-friendly store for browser/client continuity and stateless-safe Vercel transport serialization, plus migration from existing `miruo.lifelong.thread.v1` messages into L0 episodes.
-- [ ] **2.2 Transactional Memory Controller (`src/memory/controller.ts`)**
+- [x] **2.2 Transactional Memory Controller (`src/memory/controller.ts`)**
   - Implement single-writer mutations: `appendExperience`, `commitMemoryProposal`, `supersedeMemory`, `upsertTemporalNode`, `recordMemoryAccess`, `resolveOpenLoop`, and `removeOrExpireByRetention`.
   - Enforce invariant checks: valid `source_refs` back to L0, non-empty metadata fields, and clean `supersedes` chains (never silent overwrites).
-- [ ] **2.3 Navigation Manifest Builder (`src/memory/manifest.ts`)**
+- [x] **2.3 Navigation Manifest Builder (`src/memory/manifest.ts`)**
   - Generate bounded, paginated **Component B — Navigation Manifest** directly from L1 metadata (counts, entity descriptors, temporal inventory, active open loop counts) without loading L2 record bodies.
-- [ ] **2.4 Unit Tests (`src/memory/controller.test.ts`)**
+- [x] **2.4 Unit Tests (`src/memory/controller.test.ts`)**
   - Test migration of legacy messages, transactional superseding, L0 reference integrity, access counter updates, and bounded manifest pagination.
 
 ---
