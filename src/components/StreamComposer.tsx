@@ -1,5 +1,5 @@
-import { useEffect, useRef, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { ArrowUp, AudioLines, Paperclip, Square, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { ArrowUp, AudioLines, Paperclip, Plus, Puzzle, Square, X } from 'lucide-react';
 import type { MicStatus } from '../hooks/useVoiceListener';
 import type { MessageAttachment } from '../utils/thread';
 
@@ -11,6 +11,8 @@ interface StreamComposerProps {
   isStreaming: boolean;
   attachment: MessageAttachment | null;
   onAttach: (attachment: MessageAttachment | null) => void;
+  onOpenConnectors?: () => void;
+  enabledConnectorsCount?: number;
   onFocusStateChange?: (focused: boolean) => void;
   centered?: boolean;
   showLiveTrigger?: boolean;
@@ -57,6 +59,8 @@ export function StreamComposer({
   isStreaming,
   attachment,
   onAttach,
+  onOpenConnectors,
+  enabledConnectorsCount = 0,
   onFocusStateChange,
   centered = false,
   showLiveTrigger = false,
@@ -70,6 +74,31 @@ export function StreamComposer({
 }: StreamComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(e.target as Node)
+      ) {
+        setIsMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [isMenuOpen]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -192,15 +221,68 @@ export function StreamComposer({
                 aria-hidden="true"
               />
 
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach image"
-                title="Attach image"
-                className="mb-0.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:mb-1 sm:h-9 sm:w-9"
-              >
-                <Paperclip className="h-[18px] w-[18px]" strokeWidth={1.75} />
-              </button>
+              <div ref={menuContainerRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsMenuOpen((prev) => !prev)}
+                  aria-label="Open composer actions"
+                  aria-expanded={isMenuOpen}
+                  aria-haspopup="menu"
+                  title="Connectors & Attachments"
+                  className="relative mb-0.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:mb-1 sm:h-9 sm:w-9"
+                >
+                  <Plus className="h-[18px] w-[18px]" strokeWidth={1.85} />
+                  {enabledConnectorsCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-zinc-950 dark:bg-white"
+                    />
+                  )}
+                </button>
+
+                {isMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Composer actions"
+                    className="chrome-frame absolute bottom-[calc(100%+12px)] left-0 z-30 min-w-[208px] rounded-2xl p-1.5"
+                  >
+                    {onOpenConnectors && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onOpenConnectors();
+                        }}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-zinc-900 transition-colors hover:bg-zinc-950/[0.07] focus-visible:ring-2 focus-visible:ring-zinc-500 focus-visible:outline-none dark:text-zinc-100 dark:hover:bg-white/[0.08]"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Puzzle className="h-4 w-4 text-zinc-600 dark:text-zinc-400" strokeWidth={1.75} />
+                          <span>Connectors</span>
+                        </span>
+                        {enabledConnectorsCount > 0 && (
+                          <span className="font-mono-code rounded-md bg-zinc-950/[0.07] px-1.5 py-0.5 text-[11px] text-zinc-600 dark:bg-white/10 dark:text-zinc-300">
+                            {enabledConnectorsCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-zinc-900 transition-colors hover:bg-zinc-950/[0.07] focus-visible:ring-2 focus-visible:ring-zinc-500 focus-visible:outline-none dark:text-zinc-100 dark:hover:bg-white/[0.08]"
+                    >
+                      <Paperclip className="h-4 w-4 text-zinc-600 dark:text-zinc-400" strokeWidth={1.75} />
+                      <span>Attachments</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </>
           )}
 

@@ -32,6 +32,19 @@ import {
   type TranscribeRequestBody,
 } from './src/server/miruoApi.js';
 import {
+  buildOAuthCallbackHtml,
+  checkConnectorStatus,
+  disconnectConnector,
+  initiateConnectorAuth,
+  isComposioConfigured,
+  listComposioCategories,
+  listComposioToolkits,
+  normalizeToolkitSlug,
+  normalizeToolkitSlugs,
+  normalizeUserId,
+  resolveCallbackOrigin,
+} from './src/server/composioServer.js';
+import {
   prepareServerTurnContext,
   runServerMemorySync,
 } from './src/memory/serverMemory.js';
@@ -190,6 +203,167 @@ async function createServer() {
           err instanceof Error ? err.message : 'Unable to apply understanding correction.';
         res.status(502).json({ error: message });
       }
+    }
+  });
+
+  app.get('/api/composio/categories', async (_req, res) => {
+    if (!isComposioConfigured()) {
+      res.json({ configured: false, categories: [] });
+      return;
+    }
+    try {
+      const categories = await listComposioCategories();
+      res.json({ configured: true, categories });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load categories.';
+      res.status(502).json({ configured: true, categories: [], error: message });
+    }
+  });
+
+  app.get('/api/composio/toolkits', async (req, res) => {
+    if (!isComposioConfigured()) {
+      res.json({
+        configured: false,
+        pinnedItems: [],
+        items: [],
+        cursor: null,
+        totalPages: 1,
+      });
+      return;
+    }
+    const userId = normalizeUserId(req.query.userId);
+    if (!userId) {
+      res.status(400).json({ error: 'Invalid userId.' });
+      return;
+    }
+    try {
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+      const connectedOnly = req.query.connectedOnly === 'true';
+      const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+      const rawLimit =
+        typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 20;
+      const limit = Number.isFinite(rawLimit) ? rawLimit : 20;
+      const origin = resolveCallbackOrigin(req.query.clientOrigin);
+      const recentSlugs =
+        typeof req.query.recent === 'string' && req.query.recent.trim()
+          ? normalizeToolkitSlugs(req.query.recent.split(','))
+          : [];
+
+      const data = await listComposioToolkits({
+        userId,
+        origin,
+        search,
+        category,
+        connectedOnly,
+        cursor,
+        limit,
+        recentSlugs,
+      });
+      res.json({
+        configured: true,
+        ...data,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load Composio connectors.';
+      res.status(502).json({
+        configured: true,
+        pinnedItems: [],
+        items: [],
+        cursor: null,
+        totalPages: 1,
+        error: message,
+      });
+    }
+  });
+
+  app.post('/api/composio/connect', async (req, res) => {
+    if (!isComposioConfigured()) {
+      res.status(503).json({
+        error: 'Composio API key is not configured. Add COMPOSIO_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      userId?: unknown;
+      toolkitSlug?: unknown;
+      clientOrigin?: unknown;
+    };
+    const userId = normalizeUserId(body.userId);
+    const toolkitSlug = normalizeToolkitSlug(body.toolkitSlug);
+    if (!userId || !toolkitSlug) {
+      res.status(400).json({ error: 'Valid userId and toolkitSlug are required.' });
+      return;
+    }
+    try {
+      const origin = resolveCallbackOrigin(body.clientOrigin);
+      const result = await initiateConnectorAuth({ userId, toolkitSlug, origin });
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to start connector authorization.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get(['/api/composio/callback', '/api/composio/callback/'], (req, res) => {
+    const toolkit = typeof req.query.toolkit === 'string' ? req.query.toolkit : '';
+    const error = typeof req.query.error === 'string' ? req.query.error : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status : '';
+    const ok = !error && status.toLowerCase() !== 'failed';
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(buildOAuthCallbackHtml({ toolkit, ok, error }));
+  });
+
+  app.get('/api/composio/status', async (req, res) => {
+    if (!isComposioConfigured()) {
+      res.json({ configured: false, isConnected: false });
+      return;
+    }
+    const userId = normalizeUserId(req.query.userId);
+    const toolkitSlug = normalizeToolkitSlug(req.query.toolkitSlug);
+    if (!userId || !toolkitSlug) {
+      res.status(400).json({ error: 'Valid userId and toolkitSlug are required.' });
+      return;
+    }
+    try {
+      const origin = resolveCallbackOrigin(req.query.clientOrigin);
+      const status = await checkConnectorStatus({ userId, origin, toolkitSlug });
+      res.json({ configured: true, ...status });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to check connector status.';
+      res.status(502).json({ configured: true, isConnected: false, error: message });
+    }
+  });
+
+  app.delete('/api/composio/connections/:connectionId', async (req, res) => {
+    if (!isComposioConfigured()) {
+      res.status(503).json({ error: 'Composio API key is not configured.' });
+      return;
+    }
+    const connectionId =
+      typeof req.params.connectionId === 'string' ? req.params.connectionId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{4,120}$/.test(connectionId)) {
+      res.status(400).json({ error: 'Invalid connectionId.' });
+      return;
+    }
+    const userId = normalizeUserId(
+      req.query.userId ?? (req.body as { userId?: unknown } | undefined)?.userId,
+    );
+    if (!userId) {
+      res.status(400).json({ error: 'Invalid userId.' });
+      return;
+    }
+    try {
+      const deleted = await disconnectConnector({ userId, connectionId });
+      if (!deleted) {
+        res.status(404).json({ error: 'Connected account not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to disconnect app.';
+      res.status(502).json({ error: message });
     }
   });
 

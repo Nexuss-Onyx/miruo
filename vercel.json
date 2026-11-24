@@ -3,7 +3,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/*.ts": {
+    "api/**/*.ts": {
       "maxDuration": 60,
       "includeFiles": "{MIRUO_PERSONA.md,prompts/*.md}"
     }

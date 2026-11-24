@@ -31,112 +31,114 @@
   }
 }
 
-.font-display {
-  font-family: var(--font-display);
-}
+@layer components {
+  .font-display {
+    font-family: var(--font-display);
+  }
 
-.font-mono-code {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
+  .font-mono-code {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
 
-/* Monochrome Chromium Surfaces & Hairline Rings */
-.chrome-frame {
-  position: relative;
-  background: linear-gradient(180deg, rgba(244, 245, 247, 0.92) 0%, rgba(231, 234, 238, 0.96) 100%);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.72) inset,
-    0 12px 32px -12px rgba(9, 9, 11, 0.14),
-    0 0 0 1px rgba(9, 9, 11, 0.13);
-}
+  /* Monochrome Chromium Surfaces & Hairline Rings */
+  .chrome-frame {
+    position: relative;
+    background: linear-gradient(180deg, rgba(244, 245, 247, 0.92) 0%, rgba(231, 234, 238, 0.96) 100%);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.72) inset,
+      0 12px 32px -12px rgba(9, 9, 11, 0.14),
+      0 0 0 1px rgba(9, 9, 11, 0.13);
+  }
 
-html.dark .chrome-frame {
-  background: linear-gradient(180deg, rgba(20, 20, 23, 0.92) 0%, rgba(11, 11, 13, 0.95) 100%);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.09) inset,
-    0 20px 44px -16px rgba(0, 0, 0, 0.85),
-    0 0 0 1px rgba(255, 255, 255, 0.11);
-}
+  html.dark .chrome-frame {
+    background: linear-gradient(180deg, rgba(20, 20, 23, 0.92) 0%, rgba(11, 11, 13, 0.95) 100%);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.09) inset,
+      0 20px 44px -16px rgba(0, 0, 0, 0.85),
+      0 0 0 1px rgba(255, 255, 255, 0.11);
+  }
 
-.chrome-frame:focus-within {
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.82) inset,
-    0 16px 36px -12px rgba(9, 9, 11, 0.18),
-    0 0 0 1px rgba(9, 9, 11, 0.32);
-}
+  .chrome-frame:focus-within {
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.82) inset,
+      0 16px 36px -12px rgba(9, 9, 11, 0.18),
+      0 0 0 1px rgba(9, 9, 11, 0.32);
+  }
 
-html.dark .chrome-frame:focus-within {
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.16) inset,
-    0 24px 48px -16px rgba(0, 0, 0, 0.9),
-    0 0 0 1px rgba(255, 255, 255, 0.28);
-}
+  html.dark .chrome-frame:focus-within {
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.16) inset,
+      0 24px 48px -16px rgba(0, 0, 0, 0.9),
+      0 0 0 1px rgba(255, 255, 255, 0.28);
+  }
 
-.chrome-frame-live {
-  position: relative;
-  background: linear-gradient(180deg, rgba(246, 247, 249, 0.95) 0%, rgba(233, 236, 240, 0.98) 100%);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.78) inset,
-    0 24px 56px -16px rgba(9, 9, 11, 0.18),
-    0 0 0 1px rgba(9, 9, 11, 0.18);
-}
+  .chrome-frame-live {
+    position: relative;
+    background: linear-gradient(180deg, rgba(246, 247, 249, 0.95) 0%, rgba(233, 236, 240, 0.98) 100%);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.78) inset,
+      0 24px 56px -16px rgba(9, 9, 11, 0.18),
+      0 0 0 1px rgba(9, 9, 11, 0.18);
+  }
 
-html.dark .chrome-frame-live {
-  background: linear-gradient(180deg, rgba(26, 26, 30, 0.96) 0%, rgba(12, 12, 15, 0.98) 100%);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.16) inset,
-    0 28px 64px -18px rgba(0, 0, 0, 0.95),
-    0 0 0 1px rgba(255, 255, 255, 0.2);
-}
+  html.dark .chrome-frame-live {
+    background: linear-gradient(180deg, rgba(26, 26, 30, 0.96) 0%, rgba(12, 12, 15, 0.98) 100%);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.16) inset,
+      0 28px 64px -18px rgba(0, 0, 0, 0.95),
+      0 0 0 1px rgba(255, 255, 255, 0.2);
+  }
 
-.chrome-frame-live:focus-within {
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.88) inset,
-    0 28px 64px -16px rgba(9, 9, 11, 0.22),
-    0 0 0 1.5px rgba(9, 9, 11, 0.36);
-}
+  .chrome-frame-live:focus-within {
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.88) inset,
+      0 28px 64px -16px rgba(9, 9, 11, 0.22),
+      0 0 0 1.5px rgba(9, 9, 11, 0.36);
+  }
 
-html.dark .chrome-frame-live:focus-within {
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.22) inset,
-    0 32px 72px -18px rgba(0, 0, 0, 0.98),
-    0 0 0 1.5px rgba(255, 255, 255, 0.36);
-}
+  html.dark .chrome-frame-live:focus-within {
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.22) inset,
+      0 32px 72px -18px rgba(0, 0, 0, 0.98),
+      0 0 0 1.5px rgba(255, 255, 255, 0.36);
+  }
 
-.chrome-user-bubble {
-  background: linear-gradient(180deg, #18181b 0%, #09090b 100%);
-  color: #fafafa;
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.12) inset,
-    0 6px 20px -8px rgba(0, 0, 0, 0.35);
-}
+  .chrome-user-bubble {
+    background: linear-gradient(180deg, #18181b 0%, #09090b 100%);
+    color: #fafafa;
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.12) inset,
+      0 6px 20px -8px rgba(0, 0, 0, 0.35);
+  }
 
-html.dark .chrome-user-bubble {
-  background: linear-gradient(180deg, #ffffff 0%, #e4e4e7 100%);
-  color: #09090b;
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.8) inset,
-    0 8px 24px -10px rgba(0, 0, 0, 0.7);
-}
+  html.dark .chrome-user-bubble {
+    background: linear-gradient(180deg, #ffffff 0%, #e4e4e7 100%);
+    color: #09090b;
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.8) inset,
+      0 8px 24px -10px rgba(0, 0, 0, 0.7);
+  }
 
-.chrome-button-primary {
-  background: linear-gradient(180deg, #27272a 0%, #09090b 100%);
-  color: #ffffff;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset;
-}
+  .chrome-button-primary {
+    background: linear-gradient(180deg, #27272a 0%, #09090b 100%);
+    color: #ffffff;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset;
+  }
 
-.chrome-button-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #3f3f46 0%, #18181b 100%);
-}
+  .chrome-button-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #3f3f46 0%, #18181b 100%);
+  }
 
-html.dark .chrome-button-primary {
-  background: linear-gradient(180deg, #ffffff 0%, #d4d4d8 100%);
-  color: #09090b;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset;
-}
+  html.dark .chrome-button-primary {
+    background: linear-gradient(180deg, #ffffff 0%, #d4d4d8 100%);
+    color: #09090b;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset;
+  }
 
-html.dark .chrome-button-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #ffffff 0%, #e4e4e7 100%);
+  html.dark .chrome-button-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #ffffff 0%, #e4e4e7 100%);
+  }
 }
 
 /* Minimal Scrollbar */

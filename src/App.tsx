@@ -12,7 +12,15 @@ import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
 import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
+import { ConnectorsModal } from './components/ConnectorsModal';
 import { useLiveStream } from './hooks/useLiveStream';
+import {
+  getOrCreateMiruoUserId,
+  loadEnabledConnectors,
+  loadRecentConnectors,
+  recordRecentConnectors,
+  saveEnabledConnectors,
+} from './utils/connectors';
 import {
   applyIncomingMemorySnapshot,
   applyIncomingPueSnapshot,
@@ -50,6 +58,15 @@ export default function App() {
   const [isLiveMode, setIsLiveMode] = useState(false);
   const [liveSurface, setLiveSurface] = useState<'voice' | 'keyboard'>('voice');
   const [lastLiveAssistantText, setLastLiveAssistantText] = useState('');
+  const [isConnectorsOpen, setIsConnectorsOpen] = useState(false);
+  const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null);
+  const [miruoUserId] = useState<string>(() => getOrCreateMiruoUserId());
+  const [enabledConnectors, setEnabledConnectors] = useState<string[]>(() =>
+    loadEnabledConnectors(),
+  );
+  const [recentConnectors, setRecentConnectors] = useState<string[]>(() =>
+    loadRecentConnectors(),
+  );
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -163,6 +180,24 @@ export default function App() {
   useEffect(() => {
     saveTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    saveEnabledConnectors(enabledConnectors);
+  }, [enabledConnectors]);
+
+  const handleToggleConnector = useCallback((slug: string, enable: boolean) => {
+    const clean = slug.trim().toLowerCase();
+    if (!clean) return;
+    setEnabledConnectors((prev) => {
+      if (enable) {
+        return prev.includes(clean) ? prev : [...prev, clean];
+      }
+      return prev.filter((item) => item !== clean);
+    });
+    if (enable) {
+      setRecentConnectors(recordRecentConnectors([clean]));
+    }
+  }, []);
 
   // Global Cmd/Ctrl+K shortcut & Escape exit from Live Focus or Search
   useEffect(() => {
@@ -280,6 +315,11 @@ export default function App() {
       setIsHomeView(false);
       setMessages([...currentThread, assistantPlaceholder]);
       setIsStreaming(true);
+      setActiveToolStatus(null);
+
+      if (enabledConnectors.length > 0) {
+        setRecentConnectors(recordRecentConnectors(enabledConnectors));
+      }
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -289,7 +329,12 @@ export default function App() {
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            ...payload,
+            userId: miruoUserId,
+            enabledToolkits: enabledConnectors,
+            clientOrigin: window.location.origin,
+          }),
           signal: controller.signal,
         });
 
@@ -332,6 +377,7 @@ export default function App() {
 
             const parsed = JSON.parse(jsonStr) as {
               text?: string;
+              toolStatus?: string;
               done?: boolean;
               error?: string;
               memorySnapshot?: unknown;
@@ -342,7 +388,11 @@ export default function App() {
             if (parsed.error) {
               throw new Error(parsed.error);
             }
+            if (parsed.toolStatus) {
+              setActiveToolStatus(parsed.toolStatus);
+            }
             if (parsed.text) {
+              setActiveToolStatus(null);
               accumulated += parsed.text;
               const snapshot = accumulated;
               setMessages((prev) =>
@@ -435,10 +485,20 @@ export default function App() {
         }
       } finally {
         abortControllerRef.current = null;
+        setActiveToolStatus(null);
         setIsStreaming(false);
       }
     },
-    [attachment, endLiveSession, inputValue, isLiveMode, messages, sendLiveTextPrompt],
+    [
+      attachment,
+      enabledConnectors,
+      endLiveSession,
+      inputValue,
+      isLiveMode,
+      messages,
+      miruoUserId,
+      sendLiveTextPrompt,
+    ],
   );
 
   const handleStop = useCallback(() => {
@@ -701,6 +761,8 @@ export default function App() {
                   isStreaming={isStreaming}
                   attachment={attachment}
                   onAttach={setAttachment}
+                  onOpenConnectors={() => setIsConnectorsOpen(true)}
+                  enabledConnectorsCount={enabledConnectors.length}
                   onFocusStateChange={setIsComposerFocused}
                   showLiveTrigger={showEmptyState}
                   isLiveMode={false}
@@ -819,12 +881,17 @@ export default function App() {
                                 <MessageContent content={msg.content} />
                               ) : (
                                 <div
-                                  aria-label="Miruo is thinking"
-                                  className="flex h-7 items-center"
+                                  aria-label={activeToolStatus || 'Miruo is thinking'}
+                                  className="flex h-7 items-center gap-3"
                                 >
                                   <div className="relative h-[2px] w-16 overflow-hidden rounded-full bg-zinc-950/15 dark:bg-white/10">
                                     <div className="animate-miruo-shimmer h-full w-8 rounded-full bg-gradient-to-r from-transparent via-zinc-900/75 to-transparent dark:via-white/80" />
                                   </div>
+                                  {activeToolStatus && (
+                                    <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                                      {activeToolStatus}
+                                    </span>
+                                  )}
                                 </div>
                               )}
 
@@ -886,12 +953,23 @@ export default function App() {
                 isStreaming={isStreaming}
                 attachment={attachment}
                 onAttach={setAttachment}
+                onOpenConnectors={() => setIsConnectorsOpen(true)}
+                enabledConnectorsCount={enabledConnectors.length}
                 onFocusStateChange={setIsComposerFocused}
               />
             </div>
           </div>
         </>
       )}
+
+      <ConnectorsModal
+        isOpen={isConnectorsOpen}
+        userId={miruoUserId}
+        enabledConnectors={enabledConnectors}
+        recentConnectors={recentConnectors}
+        onToggleConnector={handleToggleConnector}
+        onClose={() => setIsConnectorsOpen(false)}
+      />
     </div>
   );
 }

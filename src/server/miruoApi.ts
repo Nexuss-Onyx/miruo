@@ -5,7 +5,10 @@ import {
   GoogleGenAI,
   Modality,
   ThinkingLevel,
+  type Content,
+  type FunctionCall,
   type LiveConnectConfig,
+  type Part,
 } from '@google/genai';
 import {
   estimateTextTokens,
@@ -24,6 +27,14 @@ import {
 import type { MemoryStoreSnapshot } from '../memory/store.js';
 import { UserCorrectionError } from '../pue/correctionService.js';
 import type { PueRepositorySnapshot } from '../pue/transport.js';
+import {
+  createAgentToolSession,
+  isComposioConfigured,
+  normalizeToolkitSlugs,
+  normalizeUserId,
+  resolveCallbackOrigin,
+  type AgentToolSession,
+} from './composioServer.js';
 
 export interface IncomingAttachment {
   mimeType: string;
@@ -46,6 +57,9 @@ export interface ChatRequestBody {
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
   deepRecall?: boolean;
+  userId?: unknown;
+  enabledToolkits?: unknown;
+  clientOrigin?: unknown;
 }
 
 export interface TranscribeRequestBody {
@@ -330,6 +344,19 @@ export function buildMiruoSystemInstruction(
   return sections.join('\n\n');
 }
 
+export function buildConnectorSystemInstructionSection(enabledToolkits: string[] = []): string {
+  if (enabledToolkits.length === 0) {
+    return '';
+  }
+  return [
+    'Connected App Tools (Connectors):',
+    `- The user has enabled the following external app connectors: ${enabledToolkits.join(', ')}.`,
+    '- When the user asks you to read, search, create, send, or update data in any of these connected apps, actively use the provided connector tools rather than saying you cannot access external apps.',
+    '- If a tool indicates an account needs authorization and returns an authorization link, politely provide the clickable link so the user can connect their account.',
+    '- Summarize tool results accurately while preserving exact IDs, email addresses, URLs, and identifiers intact.',
+  ].join('\n');
+}
+
 export function extractFriendlyGeminiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   try {
@@ -534,10 +561,37 @@ export async function createChatSseStream(
     ? Object.keys(body.memorySnapshot.memories).length
     : 0;
 
+  const enabledToolkits = normalizeToolkitSlugs(body.enabledToolkits);
+  const composioUserId = normalizeUserId(body.userId) ?? 'miruo-default-user';
+  const origin = resolveCallbackOrigin(body.clientOrigin);
+
+  let agentSession: AgentToolSession | null = null;
+  if (enabledToolkits.length > 0 && isComposioConfigured()) {
+    try {
+      agentSession = await createAgentToolSession({
+        userId: composioUserId,
+        enabledToolkits,
+        origin,
+      });
+    } catch (err) {
+      console.warn(
+        'Composio session initialization skipped:',
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  const activeConnectorList =
+    agentSession && agentSession.tools.length > 0 ? enabledToolkits : [];
+  const connectorSection = buildConnectorSystemInstructionSection(activeConnectorList);
+  const basePersona = connectorSection
+    ? `${loadMiruoPersonaPrompt()}\n\n${connectorSection}`
+    : loadMiruoPersonaPrompt();
+
   const { sessionId, packed, pueSnapshot, pueProfileDeleted } = await prepareServerTurnContext({
     sessionId: body.sessionId,
     channelMode: 'chat',
-    baseSystemInstruction: loadMiruoPersonaPrompt(),
+    baseSystemInstruction: basePersona,
     messages,
     contextSummary: body.contextSummary,
     memorySnapshot: body.memorySnapshot,
@@ -561,8 +615,8 @@ export async function createChatSseStream(
   const activeMessages = packed.recentMessages.length > 0 ? packed.recentMessages : messages;
 
   let estimatedInputChars = systemInstruction.length;
-  const contents = activeMessages.map((m) => {
-    const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+  const contents: Content[] = activeMessages.map((m) => {
+    const parts: Part[] = [];
     if (m.attachment?.data && m.attachment?.mimeType) {
       parts.push({
         inlineData: {
@@ -594,131 +648,393 @@ export async function createChatSseStream(
     estimatedTokens,
   });
 
-  type ChunkItem = { text?: string };
-  let activeTier: TierModelConfig | null = null;
-  let activeIterator: AsyncIterator<ChunkItem> | null = null;
-  let firstChunkText = '';
-  let lastErr: unknown = null;
-
-  for (const candidate of candidates) {
-    globalChatRouter.recordRequest(candidate.id, estimatedTokens);
-    try {
-      const stream = await ai.models.generateContentStream({
-        model: candidate.apiModel,
-        contents,
-        config: {
-          systemInstruction,
-          abortSignal: AbortSignal.timeout(15_000),
-          ...(candidate.supportsThinkingConfig
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : {}),
-        },
-      });
-
-      const iterator = (stream as AsyncIterable<ChunkItem>)[Symbol.asyncIterator]();
-      const firstResult = await iterator.next();
-      if (!firstResult.done) {
-        firstChunkText = firstResult.value?.text ?? '';
-      }
-      activeTier = candidate;
-      activeIterator = iterator;
-      break;
-    } catch (err) {
-      lastErr = err;
-      if (isAuthConfigError(err)) {
-        throw new ApiHttpError(502, extractFriendlyGeminiError(err));
-      }
-      const cooldownMs = isNotFoundModelError(err) ? 10 * 60_000 : 60_000;
-      globalChatRouter.markErrorCooldown(candidate.id, cooldownMs);
-      if (isTransientError(err)) {
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
-    }
-  }
-
-  if (!activeIterator || !activeTier) {
-    throw new ApiHttpError(
-      502,
-      extractFriendlyGeminiError(lastErr ?? new Error('Unable to open stream.')),
-    );
-  }
-
   const encoder = new TextEncoder();
-  const routedTierId = activeTier.id;
-  const iterator = activeIterator;
   const latestUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const traceId = packed.retrievalTrace.traceId;
+  const hasTools = Boolean(agentSession && agentSession.tools.length > 0);
+
+  if (!hasTools) {
+    type ChunkItem = { text?: string };
+    let activeTier: TierModelConfig | null = null;
+    let activeIterator: AsyncIterator<ChunkItem> | null = null;
+    let firstChunkText = '';
+    let lastErr: unknown = null;
+
+    for (const candidate of candidates) {
+      globalChatRouter.recordRequest(candidate.id, estimatedTokens);
+      try {
+        const stream = await ai.models.generateContentStream({
+          model: candidate.apiModel,
+          contents,
+          config: {
+            systemInstruction,
+            abortSignal: AbortSignal.timeout(15_000),
+            ...(candidate.supportsThinkingConfig
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        });
+
+        const iterator = (stream as AsyncIterable<ChunkItem>)[Symbol.asyncIterator]();
+        const firstResult = await iterator.next();
+        if (!firstResult.done) {
+          firstChunkText = firstResult.value?.text ?? '';
+        }
+        activeTier = candidate;
+        activeIterator = iterator;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (isAuthConfigError(err)) {
+          throw new ApiHttpError(502, extractFriendlyGeminiError(err));
+        }
+        const cooldownMs = isNotFoundModelError(err) ? 10 * 60_000 : 60_000;
+        globalChatRouter.markErrorCooldown(candidate.id, cooldownMs);
+        if (isTransientError(err)) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      }
+    }
+
+    if (!activeIterator || !activeTier) {
+      throw new ApiHttpError(
+        502,
+        extractFriendlyGeminiError(lastErr ?? new Error('Unable to open stream.')),
+      );
+    }
+
+    const routedTierId = activeTier.id;
+    const iterator = activeIterator;
+
+    return new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let totalOutput = '';
+        try {
+          if (firstChunkText) {
+            totalOutput += firstChunkText;
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ text: firstChunkText })}\n\n`),
+            );
+          }
+          while (true) {
+            const step = await iterator.next();
+            if (step.done) break;
+            const delta = step.value?.text ?? '';
+            if (delta) {
+              totalOutput += delta;
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: delta })}\n\n`));
+            }
+          }
+          if (totalOutput) {
+            globalChatRouter.recordTokens(routedTierId, estimateTextTokens(totalOutput));
+          }
+
+          const completedTurns: CoordinatorTurnInput[] = [];
+          if (latestUserMsg && (latestUserMsg.content.trim() || latestUserMsg.attachment)) {
+            completedTurns.push({
+              ...(latestUserMsg.id ? { id: latestUserMsg.id } : {}),
+              role: 'user',
+              content: latestUserMsg.content,
+              channel: 'chat',
+              ...(typeof latestUserMsg.createdAt === 'number'
+                ? { occurredAt: new Date(latestUserMsg.createdAt).toISOString() }
+                : {}),
+              ...(latestUserMsg.attachment?.mimeType
+                ? {
+                    attachmentMeta: {
+                      name: latestUserMsg.attachment.name ?? 'attachment',
+                      mimeType: latestUserMsg.attachment.mimeType,
+                    },
+                  }
+                : {}),
+            });
+          }
+          if (totalOutput.trim()) {
+            completedTurns.push({
+              role: 'assistant',
+              content: totalOutput.trim(),
+              channel: 'chat',
+            });
+          }
+
+          const updatedSnapshot = recordCompletedTurnExperiences({
+            sessionId,
+            channel: 'chat',
+            turns: completedTurns,
+          });
+
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                done: true,
+                memorySnapshot: updatedSnapshot,
+                pueSnapshot,
+                pueProfileDeleted,
+                traceId,
+              })}\n\n`,
+            ),
+          );
+        } catch (err) {
+          globalChatRouter.markErrorCooldown(routedTierId, 60_000);
+          const message = extractFriendlyGeminiError(err);
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
+        } finally {
+          controller.close();
+        }
+      },
+    });
+  }
+
+  // Tool-enabled stream path (Composio Connectors)
+  const activeAgentSession = agentSession!;
+  const executionModes = [true, false];
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       let totalOutput = '';
+      let lastErr: unknown = null;
+
       try {
-        if (firstChunkText) {
-          totalOutput += firstChunkText;
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: firstChunkText })}\n\n`));
-        }
-        while (true) {
-          const step = await iterator.next();
-          if (step.done) break;
-          const delta = step.value?.text ?? '';
-          if (delta) {
-            totalOutput += delta;
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: delta })}\n\n`));
+        for (const useTools of executionModes) {
+          if (!useTools && totalOutput.trim().length > 0) {
+            break;
+          }
+
+          for (const candidate of candidates) {
+            globalChatRouter.recordRequest(candidate.id, estimatedTokens);
+
+            const effectiveContents: Content[] =
+              totalOutput.trim().length > 0
+                ? [
+                    ...contents,
+                    { role: 'model', parts: [{ text: totalOutput }] },
+                    {
+                      role: 'user',
+                      parts: [
+                        {
+                          text: 'Continue directly from where your previous response paused, without repeating already written text.',
+                        },
+                      ],
+                    },
+                  ]
+                : contents;
+
+            try {
+              let attemptText = '';
+
+              if (useTools && activeAgentSession.tools.length > 0) {
+                const history = effectiveContents.slice(0, -1);
+                const latestParts = effectiveContents[effectiveContents.length - 1]?.parts ?? [
+                  { text: '' },
+                ];
+
+                const chat = ai.chats.create({
+                  model: candidate.apiModel,
+                  history,
+                  config: {
+                    systemInstruction,
+                    tools: [{ functionDeclarations: activeAgentSession.tools }],
+                    ...(candidate.supportsThinkingConfig
+                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                      : {}),
+                  },
+                });
+
+                let nextMessage: string | Part[] = latestParts;
+                const MAX_TOOL_ROUNDS = 8;
+
+                for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+                  const stream = await chat.sendMessageStream({
+                    message: nextMessage,
+                    config: {
+                      systemInstruction,
+                      tools: [{ functionDeclarations: activeAgentSession.tools }],
+                      abortSignal: AbortSignal.timeout(45_000),
+                      ...(candidate.supportsThinkingConfig
+                        ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                        : {}),
+                    },
+                  });
+
+                  const pendingCalls: FunctionCall[] = [];
+                  for await (const chunk of stream) {
+                    if (Array.isArray(chunk.functionCalls) && chunk.functionCalls.length > 0) {
+                      for (const fc of chunk.functionCalls) {
+                        pendingCalls.push(fc);
+                      }
+                    }
+                    const delta = chunk.text;
+                    if (typeof delta === 'string' && delta.length > 0) {
+                      attemptText += delta;
+                      totalOutput += delta;
+                      controller.enqueue(
+                        encoder.encode(`data: ${JSON.stringify({ text: delta })}\n\n`),
+                      );
+                    }
+                  }
+
+                  if (pendingCalls.length === 0) {
+                    break;
+                  }
+
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        toolStatus: 'Working with connected apps...',
+                      })}\n\n`,
+                    ),
+                  );
+
+                  const responseParts: Part[] = [];
+                  for (const fc of pendingCalls) {
+                    let parsedResult: unknown;
+                    try {
+                      const rawResult = await activeAgentSession.executeToolCall({
+                        name: fc.name ?? '',
+                        args: (fc.args ?? {}) as Record<string, unknown>,
+                      });
+                      try {
+                        parsedResult = JSON.parse(rawResult);
+                      } catch {
+                        parsedResult = rawResult;
+                      }
+                    } catch (toolErr) {
+                      parsedResult = {
+                        error:
+                          toolErr instanceof Error ? toolErr.message : 'Tool execution failed',
+                      };
+                    }
+
+                    responseParts.push({
+                      functionResponse: {
+                        id: fc.id,
+                        name: fc.name,
+                        response: { result: parsedResult },
+                      },
+                    });
+                  }
+
+                  nextMessage = responseParts;
+                }
+              } else {
+                const stream = await ai.models.generateContentStream({
+                  model: candidate.apiModel,
+                  contents: effectiveContents,
+                  config: {
+                    systemInstruction,
+                    abortSignal: AbortSignal.timeout(15_000),
+                    ...(candidate.supportsThinkingConfig
+                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                      : {}),
+                  },
+                });
+                for await (const chunk of stream) {
+                  const delta = chunk.text;
+                  if (typeof delta === 'string' && delta.length > 0) {
+                    attemptText += delta;
+                    totalOutput += delta;
+                    controller.enqueue(
+                      encoder.encode(`data: ${JSON.stringify({ text: delta })}\n\n`),
+                    );
+                  }
+                }
+              }
+
+              if (!attemptText.trim() && !totalOutput.trim()) {
+                globalChatRouter.markErrorCooldown(candidate.id, 60_000);
+                continue;
+              }
+
+              globalChatRouter.recordTokens(
+                candidate.id,
+                estimateTextTokens(attemptText || totalOutput),
+              );
+
+              const completedTurns: CoordinatorTurnInput[] = [];
+              if (latestUserMsg && (latestUserMsg.content.trim() || latestUserMsg.attachment)) {
+                completedTurns.push({
+                  ...(latestUserMsg.id ? { id: latestUserMsg.id } : {}),
+                  role: 'user',
+                  content: latestUserMsg.content,
+                  channel: 'chat',
+                  ...(typeof latestUserMsg.createdAt === 'number'
+                    ? { occurredAt: new Date(latestUserMsg.createdAt).toISOString() }
+                    : {}),
+                  ...(latestUserMsg.attachment?.mimeType
+                    ? {
+                        attachmentMeta: {
+                          name: latestUserMsg.attachment.name ?? 'attachment',
+                          mimeType: latestUserMsg.attachment.mimeType,
+                        },
+                      }
+                    : {}),
+                });
+              }
+              if (totalOutput.trim()) {
+                completedTurns.push({
+                  role: 'assistant',
+                  content: totalOutput.trim(),
+                  channel: 'chat',
+                });
+              }
+
+              const updatedSnapshot = recordCompletedTurnExperiences({
+                sessionId,
+                channel: 'chat',
+                turns: completedTurns,
+              });
+
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    done: true,
+                    memorySnapshot: updatedSnapshot,
+                    pueSnapshot,
+                    pueProfileDeleted,
+                    traceId,
+                  })}\n\n`,
+                ),
+              );
+              return;
+            } catch (err) {
+              lastErr = err;
+              if (isAuthConfigError(err)) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ error: extractFriendlyGeminiError(err) })}\n\n`,
+                  ),
+                );
+                return;
+              }
+              const cooldownMs = isNotFoundModelError(err) ? 10 * 60_000 : 60_000;
+              globalChatRouter.markErrorCooldown(candidate.id, cooldownMs);
+              if (isTransientError(err)) {
+                await new Promise((resolve) => setTimeout(resolve, 150));
+              }
+            }
           }
         }
-        if (totalOutput) {
-          globalChatRouter.recordTokens(routedTierId, estimateTextTokens(totalOutput));
-        }
 
-        const completedTurns: CoordinatorTurnInput[] = [];
-        if (latestUserMsg && (latestUserMsg.content.trim() || latestUserMsg.attachment)) {
-          completedTurns.push({
-            ...(latestUserMsg.id ? { id: latestUserMsg.id } : {}),
-            role: 'user',
-            content: latestUserMsg.content,
-            channel: 'chat',
-            ...(typeof latestUserMsg.createdAt === 'number'
-              ? { occurredAt: new Date(latestUserMsg.createdAt).toISOString() }
-              : {}),
-            ...(latestUserMsg.attachment?.mimeType
-              ? {
-                  attachmentMeta: {
-                    name: latestUserMsg.attachment.name ?? 'attachment',
-                    mimeType: latestUserMsg.attachment.mimeType,
-                  },
-                }
-              : {}),
-          });
+        if (totalOutput.trim().length > 0) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                done: true,
+                pueSnapshot,
+                pueProfileDeleted,
+                traceId,
+              })}\n\n`,
+            ),
+          );
+        } else {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                error: extractFriendlyGeminiError(lastErr ?? new Error('Unable to open stream.')),
+              })}\n\n`,
+            ),
+          );
         }
-        if (totalOutput.trim()) {
-          completedTurns.push({
-            role: 'assistant',
-            content: totalOutput.trim(),
-            channel: 'chat',
-          });
-        }
-
-        const updatedSnapshot = recordCompletedTurnExperiences({
-          sessionId,
-          channel: 'chat',
-          turns: completedTurns,
-        });
-
-        controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({
-              done: true,
-              memorySnapshot: updatedSnapshot,
-              pueSnapshot,
-              pueProfileDeleted,
-              traceId,
-            })}\n\n`,
-          ),
-        );
-      } catch (err) {
-        globalChatRouter.markErrorCooldown(routedTierId, 60_000);
-        const message = extractFriendlyGeminiError(err);
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
       } finally {
         controller.close();
       }
