@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ApiHttpError,
+  CHAT_TIER_MODELS,
   MIRUO_SYSTEM_PROMPT,
   buildMiruoSystemInstruction,
+  buildOrderedChatModelCandidates,
   buildOrderedLiveModelCandidates,
   extractFriendlyGeminiError,
 } from './miruoApi';
@@ -71,4 +73,66 @@ test('buildOrderedLiveModelCandidates prioritizes discovered bidiGenerateContent
   assert.equal(names[0], 'gemini-2.5-flash-native-audio-preview-12-2025');
   assert.equal(names[1], 'gemini-3.5-live-custom-dialog');
   assert.ok(!names.includes('gemini-3.5-transcribe-live'));
+});
+
+test('buildOrderedChatModelCandidates prefers 500 RPD Flash Lite models first and places hydrogen last', () => {
+  const router = new TieredRateAwareRouter(CHAT_TIER_MODELS);
+  const candidates = buildOrderedChatModelCandidates({ router, tiers: CHAT_TIER_MODELS });
+  const names = candidates.map((c) => c.apiModel);
+
+  assert.deepEqual(names, [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash',
+    'gemini-4-hydrogen',
+  ]);
+  assert.equal(candidates[0].rpdLimit, 500);
+  assert.equal(candidates[1].rpdLimit, 500);
+  assert.equal(candidates[candidates.length - 1].apiModel, 'gemini-4-hydrogen');
+});
+
+test('buildOrderedChatModelCandidates steps down silently when primary 500 RPD tiers hit RPM/cooldown', () => {
+  const now = 1_000_000;
+  const router = new TieredRateAwareRouter(CHAT_TIER_MODELS);
+  for (let i = 0; i < 15; i++) {
+    router.recordRequest('gemini-3.5-flash-lite', 500, now - i * 1000);
+  }
+  router.markErrorCooldown('gemini-3.1-flash-lite', 60_000, now);
+
+  const candidates = buildOrderedChatModelCandidates({
+    router,
+    tiers: CHAT_TIER_MODELS,
+    estimatedTokens: 500,
+    now,
+  });
+
+  // Cooled down / exhausted 500 RPD tiers step down cleanly to 10 RPM flash-lite, then latest Flash
+  assert.equal(candidates[0].apiModel, 'gemini-2.5-flash-lite');
+  assert.equal(candidates[1].apiModel, 'gemini-3.8-flash');
+});
+
+test('buildOrderedChatModelCandidates prioritizes discovered flash-lite models and filters non-chat or paid models', () => {
+  const router = new TieredRateAwareRouter(CHAT_TIER_MODELS);
+  const candidates = buildOrderedChatModelCandidates({
+    router,
+    tiers: CHAT_TIER_MODELS,
+    discoveredModels: [
+      'models/gemini-4-hydrogen',
+      'models/gemini-3.1-flash-lite',
+      'models/gemini-3.8-flash-lite-tts',
+      'models/gemini-4-carbon',
+      'models/gemini-3.9-flash-lite',
+    ],
+  });
+  const names = candidates.map((c) => c.apiModel);
+
+  assert.equal(names[0], 'gemini-3.1-flash-lite');
+  assert.equal(names[1], 'gemini-3.9-flash-lite');
+  assert.equal(names[2], 'gemini-4-hydrogen');
+  assert.ok(!names.includes('gemini-3.8-flash-lite-tts'));
+  assert.ok(!names.includes('gemini-4-carbon'));
 });

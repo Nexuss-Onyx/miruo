@@ -5,6 +5,7 @@ import {
   type LiveConnectConfig,
 } from '@google/genai';
 import {
+  estimateTextTokens,
   FRONTIER_TIER_MODELS,
   TieredRateAwareRouter,
   type TierModelConfig,
@@ -85,6 +86,82 @@ Tone & Behavior:
 - When the user shares preferences, goals, projects, or moments, keep them seamlessly integrated into how you respond.
 - Match the user's energy and depth: brief when they are brief, deeply thoughtful when they want to explore.`;
 
+export const CHAT_TIER_MODELS: readonly TierModelConfig[] = [
+  {
+    id: 'gemini-3.5-flash-lite',
+    apiModel: 'gemini-3.5-flash-lite',
+    tierOrder: 1,
+    rpmLimit: 15,
+    tpmLimit: 250_000,
+    rpdLimit: 500,
+    supportsThinkingConfig: false,
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    apiModel: 'gemini-3.1-flash-lite',
+    tierOrder: 2,
+    rpmLimit: 15,
+    tpmLimit: 250_000,
+    rpdLimit: 500,
+    supportsThinkingConfig: false,
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    apiModel: 'gemini-2.5-flash-lite',
+    tierOrder: 3,
+    rpmLimit: 10,
+    tpmLimit: 250_000,
+    rpdLimit: 20,
+    supportsThinkingConfig: false,
+  },
+  {
+    id: 'gemini-3.8-flash',
+    apiModel: 'gemini-3.8-flash',
+    tierOrder: 4,
+    rpmLimit: 5,
+    tpmLimit: 250_000,
+    rpdLimit: 20,
+    supportsThinkingConfig: true,
+  },
+  {
+    id: 'gemini-3.6-flash',
+    apiModel: 'gemini-3.6-flash',
+    tierOrder: 5,
+    rpmLimit: 5,
+    tpmLimit: 250_000,
+    rpdLimit: 20,
+    supportsThinkingConfig: true,
+  },
+  {
+    id: 'gemini-3-flash-preview',
+    apiModel: 'gemini-3-flash-preview',
+    tierOrder: 6,
+    rpmLimit: 5,
+    tpmLimit: 250_000,
+    rpdLimit: 20,
+    supportsThinkingConfig: true,
+  },
+  {
+    id: 'gemini-2.5-flash',
+    apiModel: 'gemini-2.5-flash',
+    tierOrder: 7,
+    rpmLimit: 5,
+    tpmLimit: 250_000,
+    rpdLimit: 20,
+    supportsThinkingConfig: false,
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    apiModel: 'gemini-4-hydrogen',
+    tierOrder: 8,
+    rpmLimit: 5,
+    tpmLimit: 250_000,
+    rpdLimit: 20,
+    supportsThinkingConfig: true,
+  },
+] as const;
+
+export const globalChatRouter = new TieredRateAwareRouter(CHAT_TIER_MODELS);
 export const globalLiveRouter = new TieredRateAwareRouter(FRONTIER_TIER_MODELS);
 
 const PUBLIC_LIVE_FALLBACK_MODELS: readonly string[] = [
@@ -95,6 +172,7 @@ const PUBLIC_LIVE_FALLBACK_MODELS: readonly string[] = [
 ];
 
 const bidiModelCache = new Map<string, { models: string[]; expiresAt: number }>();
+const chatModelCache = new Map<string, { models: string[]; expiresAt: number }>();
 
 function normalizeModelId(name: string): string {
   return name.replace(/^models\//, '').trim();
@@ -103,6 +181,27 @@ function normalizeModelId(name: string): string {
 function isSpecializedNonDialogLiveModel(modelId: string): boolean {
   const lower = modelId.toLowerCase();
   return lower.includes('transcribe') || lower.includes('translate');
+}
+
+function isNonChatModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return (
+    lower.includes('transcribe') ||
+    lower.includes('translate') ||
+    lower.includes('tts') ||
+    lower.includes('image') ||
+    lower.includes('embedding') ||
+    lower.includes('native-audio') ||
+    lower.includes('-live') ||
+    lower.includes('omni') ||
+    lower.includes('veo') ||
+    lower.includes('lyria') ||
+    lower.includes('genie') ||
+    lower.includes('decision') ||
+    lower.includes('carbon') ||
+    lower.includes('neon') ||
+    lower.includes('argon')
+  );
 }
 
 export function createServerGenAIClient(
@@ -173,6 +272,158 @@ function isTransientError(err: unknown): boolean {
   );
 }
 
+function isNotFoundModelError(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    text.includes('404') ||
+    text.includes('NOT_FOUND') ||
+    text.includes('Requested entity was not found') ||
+    text.includes('is not found for API version') ||
+    text.includes('not supported for generateContent')
+  );
+}
+
+function isAuthConfigError(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err ?? '');
+  return text.includes('API_KEY_INVALID') || text.includes('PERMISSION_DENIED');
+}
+
+export async function discoverGenerateContentModels(apiKey: string): Promise<string[]> {
+  const cacheKey = apiKey.slice(-12);
+  const cached = chatModelCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.models;
+  }
+
+  const found = new Set<string>();
+  try {
+    const ai = createServerGenAIClient(apiKey, 'v1beta');
+    const pager = await ai.models.list({
+      config: {
+        pageSize: 100,
+        abortSignal: AbortSignal.timeout(3000),
+      },
+    });
+    for await (const model of pager) {
+      const actions = Array.isArray(model.supportedActions) ? model.supportedActions : [];
+      const supportsGenerate = actions.some((a) => a.toLowerCase() === 'generatecontent');
+      if (supportsGenerate && model.name) {
+        const id = normalizeModelId(model.name);
+        if (id && !isNonChatModel(id)) {
+          found.add(id);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: fall back cleanly to static tier ordering
+  }
+
+  const models = Array.from(found);
+  chatModelCache.set(cacheKey, {
+    models,
+    expiresAt: Date.now() + 5 * 60_000,
+  });
+  return models;
+}
+
+export function buildOrderedChatModelCandidates(options: {
+  router?: TieredRateAwareRouter;
+  tiers?: readonly TierModelConfig[];
+  discoveredModels?: readonly string[];
+  estimatedTokens?: number;
+  excludeIds?: ReadonlySet<string>;
+  now?: number;
+} = {}): TierModelConfig[] {
+  const router = options.router ?? globalChatRouter;
+  const tiers = options.tiers ?? CHAT_TIER_MODELS;
+  const estimatedTokens = options.estimatedTokens ?? 500;
+  const now = options.now ?? Date.now();
+  const excludeIds = options.excludeIds ?? new Set<string>();
+
+  const orderedTiers: TierModelConfig[] = [];
+  const usedIds = new Set<string>(excludeIds);
+
+  for (let i = 0; i < tiers.length; i++) {
+    const selected = router.selectModel({
+      estimatedTokens,
+      excludeIds: usedIds,
+      now,
+    });
+    if (usedIds.has(selected.id)) break;
+    usedIds.add(selected.id);
+    orderedTiers.push(selected);
+  }
+  for (const t of tiers) {
+    if (!excludeIds.has(t.id) && !orderedTiers.some((item) => item.id === t.id)) {
+      orderedTiers.push(t);
+    }
+  }
+
+  const discovered = (options.discoveredModels ?? [])
+    .map(normalizeModelId)
+    .filter((id) => id && !isNonChatModel(id));
+
+  if (discovered.length === 0) {
+    return orderedTiers;
+  }
+
+  const discoveredSet = new Set(discovered);
+  const knownTierNames = new Set(orderedTiers.map((t) => normalizeModelId(t.apiModel)));
+  const verifiedFlashLite: TierModelConfig[] = [];
+  const verifiedOtherFlash: TierModelConfig[] = [];
+  const verifiedHydrogen: TierModelConfig[] = [];
+  const unverifiedTail: TierModelConfig[] = [];
+
+  for (const tier of orderedTiers) {
+    if (discoveredSet.has(normalizeModelId(tier.apiModel))) {
+      if (tier.apiModel === 'gemini-4-hydrogen') {
+        verifiedHydrogen.push(tier);
+      } else if (tier.rpdLimit === 500) {
+        verifiedFlashLite.push(tier);
+      } else {
+        verifiedOtherFlash.push(tier);
+      }
+    } else {
+      unverifiedTail.push(tier);
+    }
+  }
+
+  const extraFlashLite: TierModelConfig[] = discovered
+    .filter((id) => !knownTierNames.has(id) && id.includes('flash-lite'))
+    .sort((a, b) => b.localeCompare(a))
+    .map((extraId) => ({
+      id: extraId,
+      apiModel: extraId,
+      tierOrder: 2.5,
+      rpmLimit: 15,
+      tpmLimit: 250_000,
+      rpdLimit: 500,
+      supportsThinkingConfig: false,
+    }));
+
+  const extraFlash: TierModelConfig[] = discovered
+    .filter((id) => !knownTierNames.has(id) && !id.includes('flash-lite') && id.includes('flash'))
+    .sort((a, b) => b.localeCompare(a))
+    .map((extraId) => ({
+      id: extraId,
+      apiModel: extraId,
+      tierOrder: 7.5,
+      rpmLimit: 5,
+      tpmLimit: 250_000,
+      rpdLimit: 20,
+      supportsThinkingConfig: false,
+    }));
+
+  return [
+    ...verifiedFlashLite,
+    ...extraFlashLite,
+    ...verifiedOtherFlash,
+    ...extraFlash,
+    ...verifiedHydrogen,
+    ...unverifiedTail,
+  ];
+}
+
 export async function createChatSseStream(
   body: ChatRequestBody,
 ): Promise<ReadableStream<Uint8Array>> {
@@ -185,6 +436,7 @@ export async function createChatSseStream(
   const ai = createServerGenAIClient(apiKey);
   const systemInstruction = buildMiruoSystemInstruction(body.contextSummary);
 
+  let estimatedInputChars = systemInstruction.length;
   const contents = messages.map((m) => {
     const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
     if (m.attachment?.data && m.attachment?.mimeType) {
@@ -194,9 +446,11 @@ export async function createChatSseStream(
           data: m.attachment.data,
         },
       });
+      estimatedInputChars += 512;
     }
     if (m.content.trim()) {
       parts.push({ text: m.content });
+      estimatedInputChars += m.content.length;
     }
     return {
       role: m.role === 'assistant' ? 'model' : 'user',
@@ -204,67 +458,91 @@ export async function createChatSseStream(
     };
   });
 
-  const modelCandidates = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-  let stream: AsyncIterable<{ text?: string }> | null = null;
-  const delays = [350];
-  let lastErr: unknown;
+  const estimatedTokens = estimateTextTokens('x'.repeat(Math.max(16, estimatedInputChars)));
+  const discoveredModels = await discoverGenerateContentModels(apiKey);
+  const candidates = buildOrderedChatModelCandidates({
+    router: globalChatRouter,
+    tiers: CHAT_TIER_MODELS,
+    discoveredModels,
+    estimatedTokens,
+  });
 
-  for (const modelName of modelCandidates) {
-    let shouldTryFallback = false;
-    for (let attempt = 0; attempt <= delays.length; attempt++) {
-      try {
-        stream = await ai.models.generateContentStream({
-          model: modelName,
-          contents,
-          config: {
-            systemInstruction,
-            abortSignal: AbortSignal.timeout(12000),
-            ...(modelName === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
-          },
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err ?? '');
-        const isTimeout =
-          (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) ||
-          msg.toLowerCase().includes('aborted') ||
-          msg.toLowerCase().includes('timeout');
-        if (attempt < delays.length && isTransientError(err)) {
-          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
-          continue;
-        }
-        if ((isTransientError(err) || isTimeout) && modelName !== modelCandidates[modelCandidates.length - 1]) {
-          shouldTryFallback = true;
-          break;
-        }
+  type ChunkItem = { text?: string };
+  let activeTier: TierModelConfig | null = null;
+  let activeIterator: AsyncIterator<ChunkItem> | null = null;
+  let firstChunkText = '';
+  let lastErr: unknown = null;
+
+  for (const candidate of candidates) {
+    globalChatRouter.recordRequest(candidate.id, estimatedTokens);
+    try {
+      const stream = await ai.models.generateContentStream({
+        model: candidate.apiModel,
+        contents,
+        config: {
+          systemInstruction,
+          abortSignal: AbortSignal.timeout(15_000),
+          ...(candidate.supportsThinkingConfig
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+        },
+      });
+
+      const iterator = (stream as AsyncIterable<ChunkItem>)[Symbol.asyncIterator]();
+      const firstResult = await iterator.next();
+      if (!firstResult.done) {
+        firstChunkText = firstResult.value?.text ?? '';
+      }
+      activeTier = candidate;
+      activeIterator = iterator;
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (isAuthConfigError(err)) {
         throw new ApiHttpError(502, extractFriendlyGeminiError(err));
       }
+      const cooldownMs = isNotFoundModelError(err) ? 10 * 60_000 : 60_000;
+      globalChatRouter.markErrorCooldown(candidate.id, cooldownMs);
+      if (isTransientError(err)) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
     }
-    if (stream) break;
-    if (!shouldTryFallback) break;
   }
 
-  if (!stream) {
-    throw new ApiHttpError(502, extractFriendlyGeminiError(lastErr ?? new Error('Unable to open stream.')));
+  if (!activeIterator || !activeTier) {
+    throw new ApiHttpError(
+      502,
+      extractFriendlyGeminiError(lastErr ?? new Error('Unable to open stream.')),
+    );
   }
 
-  const activeStream = stream;
   const encoder = new TextEncoder();
+  const routedTierId = activeTier.id;
+  const iterator = activeIterator;
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
+      let totalOutput = '';
       try {
-        for await (const chunk of activeStream) {
-          const delta = chunk.text ?? '';
+        if (firstChunkText) {
+          totalOutput += firstChunkText;
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: firstChunkText })}\n\n`));
+        }
+        while (true) {
+          const step = await iterator.next();
+          if (step.done) break;
+          const delta = step.value?.text ?? '';
           if (delta) {
+            totalOutput += delta;
             controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: delta })}\n\n`));
           }
         }
+        if (totalOutput) {
+          globalChatRouter.recordTokens(routedTierId, estimateTextTokens(totalOutput));
+        }
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true })}\n\n`));
       } catch (err) {
+        globalChatRouter.markErrorCooldown(routedTierId, 60_000);
         const message = extractFriendlyGeminiError(err);
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
       } finally {
