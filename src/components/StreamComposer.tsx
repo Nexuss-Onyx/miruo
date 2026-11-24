@@ -232,12 +232,6 @@ export function StreamComposer({
                   className="relative mb-0.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100 sm:mb-1 sm:h-9 sm:w-9"
                 >
                   <Plus className="h-[18px] w-[18px]" strokeWidth={1.85} />
-                  {enabledConnectorsCount > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-zinc-950 dark:bg-white"
-                    />
-                  )}
                 </button>
 
                 {isMenuOpen && (

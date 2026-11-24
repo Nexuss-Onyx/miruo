@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   Check,
@@ -71,14 +71,22 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const streamContentRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isNearBottomRef = useRef(true);
+  const isProgrammaticScrollRef = useRef(false);
+  const programmaticResetTimerRef = useRef<number | null>(null);
+  const wasEmptyStateRef = useRef(true);
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
   const enabledConnectorsAtModalOpenRef = useRef<string | null>(null);
   const authCompletedWhileOpenRef = useRef<boolean>(false);
   const pendingLiveTurnsRef = useRef<SyncClientMemoryTurn[]>([]);
+
+  const hasMessages = messages.length > 0;
+  const showEmptyState = !hasMessages || isHomeView || isLiveMode;
 
   const flushPendingLiveSync = useCallback(
     (options?: { keepalive?: boolean; beacon?: boolean }) => {
@@ -335,7 +343,7 @@ export default function App() {
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        if (isLiveMode) return;
+        if (isLiveMode || showEmptyState) return;
         e.preventDefault();
         setIsSearchOpen((prev) => {
           const next = !prev;
@@ -355,7 +363,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [handleExitLive, isLiveMode, isSearchOpen]);
+  }, [handleExitLive, isLiveMode, isSearchOpen, showEmptyState]);
 
   useEffect(() => {
     if (isSearchOpen) {
@@ -363,24 +371,114 @@ export default function App() {
     }
   }, [isSearchOpen]);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
-    bottomAnchorRef.current?.scrollIntoView({ behavior, block: 'end' });
+  useEffect(() => {
+    return () => {
+      if (programmaticResetTimerRef.current !== null) {
+        window.clearTimeout(programmaticResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const getTargetBottomScrollTop = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const anchor = bottomAnchorRef.current;
+    if (!container || !anchor) return 0;
+    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const dockHeight = dockRef.current?.getBoundingClientRect().height ?? 120;
+    const clearance = dockHeight + 24;
+    const containerRect = container.getBoundingClientRect();
+    const anchorRect = anchor.getBoundingClientRect();
+    const anchorBottomInContent =
+      anchorRect.bottom - containerRect.top + container.scrollTop;
+    const desiredTop = anchorBottomInContent - (container.clientHeight - clearance);
+    return Math.max(0, Math.min(maxScrollTop, desiredTop));
+  }, []);
+
+  const scrollToBottom = useCallback(
+    (behavior: ScrollBehavior = 'smooth') => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const targetTop = getTargetBottomScrollTop();
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+
+      if (programmaticResetTimerRef.current !== null) {
+        window.clearTimeout(programmaticResetTimerRef.current);
+        programmaticResetTimerRef.current = null;
+      }
+      isProgrammaticScrollRef.current = true;
+
+      if (behavior === 'auto') {
+        container.scrollTop = targetTop;
+        programmaticResetTimerRef.current = window.setTimeout(() => {
+          isProgrammaticScrollRef.current = false;
+        }, 60);
+      } else {
+        container.scrollTo({ top: targetTop, behavior: 'smooth' });
+        programmaticResetTimerRef.current = window.setTimeout(() => {
+          isProgrammaticScrollRef.current = false;
+        }, 480);
+      }
+    },
+    [getTargetBottomScrollTop],
+  );
+
+  const handleUserScrollIntent = useCallback(() => {
+    if (isProgrammaticScrollRef.current) {
+      isProgrammaticScrollRef.current = false;
+      if (programmaticResetTimerRef.current !== null) {
+        window.clearTimeout(programmaticResetTimerRef.current);
+        programmaticResetTimerRef.current = null;
+      }
+    }
   }, []);
 
   const handleStreamScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom < 120;
-    isNearBottomRef.current = nearBottom;
-    setShowScrollBottom(!nearBottom && el.scrollHeight > el.clientHeight + 160);
-  }, []);
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const targetTop = getTargetBottomScrollTop();
+    const distanceAboveLatest = targetTop - container.scrollTop;
+
+    if (!isProgrammaticScrollRef.current) {
+      isNearBottomRef.current = Math.abs(container.scrollTop - targetTop) < 110;
+    }
+
+    setShowScrollBottom(distanceAboveLatest > 160);
+  }, [getTargetBottomScrollTop]);
+
+  useLayoutEffect(() => {
+    if (!showEmptyState && wasEmptyStateRef.current) {
+      scrollToBottom('auto');
+    }
+    wasEmptyStateRef.current = showEmptyState;
+  }, [showEmptyState, scrollToBottom]);
 
   useEffect(() => {
+    if (showEmptyState) return;
     if (isNearBottomRef.current) {
       scrollToBottom(isStreaming ? 'auto' : 'smooth');
     }
-  }, [messages, isStreaming, scrollToBottom]);
+  }, [messages, isStreaming, showEmptyState, scrollToBottom]);
+
+  useEffect(() => {
+    if (showEmptyState) return;
+    const contentEl = streamContentRef.current;
+    const containerEl = scrollContainerRef.current;
+    if (!contentEl || !containerEl || typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(() => {
+      if (isNearBottomRef.current) {
+        scrollToBottom('auto');
+      } else {
+        const targetTop = getTargetBottomScrollTop();
+        setShowScrollBottom(targetTop - containerEl.scrollTop > 160);
+      }
+    });
+
+    observer.observe(contentEl);
+    observer.observe(containerEl);
+    return () => observer.disconnect();
+  }, [showEmptyState, scrollToBottom, getTargetBottomScrollTop]);
 
   const filteredMessages = useMemo(
     () => (isSearchOpen && searchQuery.trim() ? searchMessages(messages, searchQuery) : messages),
@@ -444,6 +542,9 @@ export default function App() {
       setMessages([...currentThread, assistantPlaceholder]);
       setIsStreaming(true);
       setActiveToolStatus(null);
+      window.requestAnimationFrame(() => {
+        scrollToBottom('smooth');
+      });
 
       if (enabledConnectors.length > 0) {
         setRecentConnectors(recordRecentConnectors(enabledConnectors));
@@ -628,6 +729,7 @@ export default function App() {
       isLiveMode,
       messages,
       miruoUserId,
+      scrollToBottom,
       sendLiveTextPrompt,
     ],
   );
@@ -659,8 +761,6 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  const hasMessages = messages.length > 0;
-  const showEmptyState = !hasMessages || isHomeView || isLiveMode;
   const greeting = useMemo(() => getTimeAwareGreeting(), []);
 
   const handleReturnHome = useCallback(() => {
@@ -674,7 +774,7 @@ export default function App() {
   }, [endLiveSession, flushPendingLiveSync]);
 
   return (
-    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
+    <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
       {/* Subtle architectural monochrome surface sheen */}
       <div
         aria-hidden="true"
@@ -707,7 +807,7 @@ export default function App() {
         </button>
 
         <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
-          {hasMessages && (
+          {!showEmptyState && hasMessages && (
             <button
               type="button"
               onClick={() => {
@@ -720,12 +820,8 @@ export default function App() {
               }}
               aria-label={isSearchOpen ? 'Close search' : 'Search conversation'}
               aria-expanded={isSearchOpen}
-              aria-hidden={isLiveMode}
-              tabIndex={isLiveMode ? -1 : 0}
               title="Search (⌘K)"
-              className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-600 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10 ${
-                isLiveMode ? 'pointer-events-none scale-90 opacity-0' : 'scale-100 opacity-100'
-              }`}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-600 transition-[opacity,transform,background-color,color] duration-300 hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
             >
               <Search className="h-[17px] w-[17px]" strokeWidth={1.75} />
             </button>
@@ -803,7 +899,7 @@ export default function App() {
       {/* Main Content Area: Calm Arrival / Live Focus OR Continuous Lifelong Stream */}
       {showEmptyState ? (
         <main
-          className={`relative flex min-h-0 flex-1 px-4 sm:px-6 ${
+          className={`relative flex min-h-0 flex-1 overscroll-y-contain px-4 sm:px-6 ${
             isLiveMode ? 'overflow-hidden py-1 sm:py-3' : 'overflow-y-auto py-4 sm:py-8'
           }`}
         >
@@ -944,9 +1040,11 @@ export default function App() {
           <main
             ref={scrollContainerRef}
             onScroll={handleStreamScroll}
-            className="relative z-10 min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-28 sm:px-4 sm:pb-36"
+            onWheel={handleUserScrollIntent}
+            onTouchMove={handleUserScrollIntent}
+            className="relative z-10 min-h-0 flex-1 overflow-y-auto overscroll-y-contain [overflow-anchor:none] px-3.5 pt-4 sm:px-4 sm:pt-6"
           >
-            <div className="mx-auto w-full max-w-[720px] space-y-6 sm:space-y-8">
+            <div ref={streamContentRef} className="mx-auto w-full max-w-[720px] space-y-6 sm:space-y-8">
               {dayGroups.length === 0 ? (
                 <div className="py-24 text-center text-sm text-zinc-600 dark:text-zinc-400">
                   Nothing matching "{searchQuery}"
@@ -957,7 +1055,7 @@ export default function App() {
                     {/* Subtle Unboxed Temporal Divider */}
                     <div className="flex items-center gap-4">
                       <div className="h-px flex-1 bg-zinc-950/[0.12] dark:bg-white/[0.08]" />
-                      <span className="font-mono-code text-[11px] font-medium tracking-wider text-zinc-600 dark:text-zinc-400">
+                      <span className="font-mono-code shrink-0 text-[11px] font-medium tracking-wider text-zinc-600 dark:text-zinc-400">
                         {group.label}
                       </span>
                       <div className="h-px flex-1 bg-zinc-950/[0.12] dark:bg-white/[0.08]" />
@@ -1066,12 +1164,20 @@ export default function App() {
                 ))
               )}
 
-              <div ref={bottomAnchorRef} className="h-px" />
+              <div ref={bottomAnchorRef} className="h-px shrink-0" />
+              {/* Generous editorial focus space so user can glide the latest reply up into clear focus */}
+              <div
+                aria-hidden="true"
+                className="h-[clamp(220px,calc(100dvh-225px),680px)] shrink-0 sm:h-[clamp(240px,calc(100dvh-245px),840px)]"
+              />
             </div>
           </main>
 
           {/* Bottom Floating Single-Input Dock */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#dfe2e6] via-[#dfe2e6]/92 to-transparent px-3.5 pt-5 pb-3.5 dark:from-[#060607] dark:via-[#060607]/90 sm:px-4 sm:pt-8 sm:pb-5">
+          <div
+            ref={dockRef}
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[#dfe2e6] via-[#dfe2e6]/92 to-transparent px-3.5 pt-5 pb-3.5 dark:from-[#060607] dark:via-[#060607]/90 sm:px-4 sm:pt-8 sm:pb-5"
+          >
             {showScrollBottom && (
               <div className="pointer-events-auto mb-3 flex justify-center">
                 <button
