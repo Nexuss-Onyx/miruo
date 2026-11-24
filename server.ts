@@ -214,7 +214,7 @@ async function createServer() {
     ): Promise<void> => {
       const apiKey = requireMiruoApiKey('Miruo live voice service is not configured yet.');
       const ai = createServerGenAIClient(apiKey, 'v1beta');
-      const systemInstruction = buildMiruoSystemInstruction(contextSummary);
+      const systemInstruction = buildMiruoSystemInstruction(contextSummary, 'live');
       const discoveredBidiModels = await discoverBidiLiveModels(apiKey);
       const candidates = buildOrderedLiveModelCandidates({
         router: globalLiveRouter,

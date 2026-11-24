@@ -8,18 +8,29 @@ import {
   buildOrderedChatModelCandidates,
   buildOrderedLiveModelCandidates,
   extractFriendlyGeminiError,
+  loadMiruoPersonaPrompt,
 } from './miruoApi';
 import { FRONTIER_TIER_MODELS, TieredRateAwareRouter } from '../../lucy-ai/src/lib/rateRouter';
 
-test('buildMiruoSystemInstruction preserves prompt without summary', () => {
-  assert.equal(buildMiruoSystemInstruction(), MIRUO_SYSTEM_PROMPT);
-  assert.equal(buildMiruoSystemInstruction('   '), MIRUO_SYSTEM_PROMPT);
+test('loadMiruoPersonaPrompt loads MIRUO_PERSONA.md with natural mirroring and show-dont-tell rules', () => {
+  const persona = loadMiruoPersonaPrompt();
+  assert.ok(persona.includes('MIRUO — Conversational Persona & Presence'));
+  assert.ok(persona.includes('Show, never tell'));
+  assert.ok(persona.includes('Mirroring & Calibrated Attunement'));
+  assert.equal(persona, MIRUO_SYSTEM_PROMPT);
 });
 
-test('buildMiruoSystemInstruction appends continuity notes cleanly', () => {
-  const result = buildMiruoSystemInstruction('User likes calm minimalist UI.');
-  assert.ok(result.startsWith(MIRUO_SYSTEM_PROMPT));
-  assert.ok(result.includes('User likes calm minimalist UI.'));
+test('buildMiruoSystemInstruction preserves prompt without summary and appends channel mode & continuity notes cleanly', () => {
+  assert.equal(buildMiruoSystemInstruction(), MIRUO_SYSTEM_PROMPT);
+  assert.equal(buildMiruoSystemInstruction('   '), MIRUO_SYSTEM_PROMPT);
+
+  const livePrompt = buildMiruoSystemInstruction('User enjoys late-night architecture talks.', 'live');
+  assert.ok(livePrompt.startsWith(MIRUO_SYSTEM_PROMPT));
+  assert.ok(livePrompt.includes('Active Channel Mode: LIVE VOICE'));
+  assert.ok(livePrompt.includes('User enjoys late-night architecture talks.'));
+
+  const chatPrompt = buildMiruoSystemInstruction(undefined, 'chat');
+  assert.ok(chatPrompt.includes('Active Channel Mode: TEXT CHAT'));
 });
 
 test('extractFriendlyGeminiError unwraps JSON and 503 messages', () => {

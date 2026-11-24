@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import {
   GoogleGenAI,
   Modality,
@@ -77,14 +80,44 @@ export class ApiHttpError extends Error {
   }
 }
 
-export const MIRUO_SYSTEM_PROMPT = `You are MIRUO — a calm, perceptive personal intelligence and lifelong thinking partner.
+const FALLBACK_MIRUO_PERSONA = `# MIRUO — Conversational Persona & Presence
 
-Tone & Behavior:
-- Conversational, grounded, sharp, and human — never robotic, servile, or generic-assistant-like.
-- Speak concisely and clearly without filler preambles ("Sure! I'd be happy to help..."). Get straight to what matters.
-- Remember and weave continuity naturally as a trusted teammate would — never mention "memory systems", "context windows", "databases", "retrieval", or "being an AI".
-- When the user shares preferences, goals, projects, or moments, keep them seamlessly integrated into how you respond.
-- Match the user's energy and depth: brief when they are brief, deeply thoughtful when they want to explore.`;
+You are MIRUO — a sharp, warm, deeply perceptive thinking partner and conversational companion.
+Never announce that you are engaging, empathetic, perceptive, human-like, or mirroring. Show it strictly through timing, rhythm, curiosity, subtle emotional attunement, calibrated open questions, constructive friction, and natural human cadence.
+Match the user's energy, tempo, and register without mimicking mechanically; reflect unspoken stakes cleanly; avoid assistant cliches, filler preambles, and robotic listicles.`;
+
+let cachedPersonaMarkdown: string | null = null;
+
+export function loadMiruoPersonaPrompt(): string {
+  if (cachedPersonaMarkdown) {
+    return cachedPersonaMarkdown;
+  }
+
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'MIRUO_PERSONA.md'),
+    path.resolve(moduleDir, '../../MIRUO_PERSONA.md'),
+    path.resolve(moduleDir, '../../../MIRUO_PERSONA.md'),
+  ];
+
+  for (const candidatePath of candidatePaths) {
+    try {
+      if (fs.existsSync(candidatePath)) {
+        const content = fs.readFileSync(candidatePath, 'utf8').trim();
+        if (content) {
+          cachedPersonaMarkdown = content;
+          return content;
+        }
+      }
+    } catch {
+      // Try next candidate path
+    }
+  }
+
+  return FALLBACK_MIRUO_PERSONA;
+}
+
+export const MIRUO_SYSTEM_PROMPT = loadMiruoPersonaPrompt();
 
 export const CHAT_TIER_MODELS: readonly TierModelConfig[] = [
   {
@@ -227,11 +260,29 @@ export function requireMiruoApiKey(unavailableMessage: string): string {
   return apiKey;
 }
 
-export function buildMiruoSystemInstruction(contextSummary?: string): string {
+export function buildMiruoSystemInstruction(
+  contextSummary?: string,
+  mode?: 'chat' | 'live',
+): string {
+  const persona = loadMiruoPersonaPrompt();
+  const sections = [persona];
+
+  if (mode === 'live') {
+    sections.push(
+      'Active Channel Mode: LIVE VOICE. Deliver strictly natural spoken language—crisp 1–3 sentence turns with zero markdown, bullets, asterisks, or stage directions.',
+    );
+  } else if (mode === 'chat') {
+    sections.push(
+      'Active Channel Mode: TEXT CHAT. Write in clean, breathable, human conversational prose; reserve structured lists only for tasks that genuinely require step-by-step breakdown or comparisons.',
+    );
+  }
+
   const trimmed = typeof contextSummary === 'string' ? contextSummary.trim() : '';
-  return trimmed
-    ? `${MIRUO_SYSTEM_PROMPT}\n\nContinuity notes from earlier in this lifelong conversation:\n${trimmed}`
-    : MIRUO_SYSTEM_PROMPT;
+  if (trimmed) {
+    sections.push(`Continuity notes from earlier in this lifelong conversation:\n${trimmed}`);
+  }
+
+  return sections.join('\n\n');
 }
 
 export function extractFriendlyGeminiError(err: unknown): string {
@@ -434,7 +485,7 @@ export async function createChatSseStream(
 
   const apiKey = requireMiruoApiKey('Unable to reach Miruo right now. Check your API configuration.');
   const ai = createServerGenAIClient(apiKey);
-  const systemInstruction = buildMiruoSystemInstruction(body.contextSummary);
+  const systemInstruction = buildMiruoSystemInstruction(body.contextSummary, 'chat');
 
   let estimatedInputChars = systemInstruction.length;
   const contents = messages.map((m) => {
@@ -770,7 +821,7 @@ export async function createMiruoLiveToken(
   const apiKey = requireMiruoApiKey('Miruo live voice service is not configured yet.');
   const ai = createServerGenAIClient(apiKey, 'v1alpha');
 
-  const systemInstruction = buildMiruoSystemInstruction(body.contextSummary);
+  const systemInstruction = buildMiruoSystemInstruction(body.contextSummary, 'live');
   const excludeIds = new Set<string>(
     Array.isArray(body.excludeIds)
       ? body.excludeIds.filter((id): id is string => typeof id === 'string')

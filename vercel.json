@@ -4,7 +4,8 @@
   "outputDirectory": "dist",
   "functions": {
     "api/*.ts": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "MIRUO_PERSONA.md"
     }
   },
   "rewrites": [
