@@ -256,4 +256,91 @@ test('getMiruoHealthPayload includes version, liveWs, and liveTools status', asy
   assert.equal(payload.liveTools, true);
 });
 
+test('prepareServerTurnContext injects Calendar Day Transition prompt only when the calendar day changes', async () => {
+  const sessionId = `day_change_chat_${Date.now()}`;
+  const yesterdayMs = Date.parse('2026-11-23T22:15:00.000Z');
+  const todayIso = '2026-11-24T17:00:00.000Z';
+  const todayMs = Date.parse(todayIso);
+
+  const dayChanged = await prepareServerTurnContext({
+    sessionId,
+    channelMode: 'chat',
+    baseSystemInstruction: MIRUO_SYSTEM_PROMPT,
+    clientNowIso: todayIso,
+    clientTimeZone: 'UTC',
+    messages: [
+      {
+        id: 'prev-1',
+        role: 'assistant',
+        content: 'Rest up, and we will pick back up whenever you are ready.',
+        createdAt: yesterdayMs,
+      },
+      {
+        id: 'curr-1',
+        role: 'user',
+        content: 'Good morning, let us continue.',
+        createdAt: todayMs,
+      },
+    ],
+  });
+
+  assert.ok(dayChanged.packed.systemInstruction.includes('Calendar Day Transition:'));
+  assert.ok(dayChanged.packed.systemInstruction.includes('Tuesday, November 24, 2026 (2026-11-24)'));
+  assert.ok(dayChanged.packed.systemInstruction.includes('yesterday'));
+
+  const sameDay = await prepareServerTurnContext({
+    sessionId: `${sessionId}_same`,
+    channelMode: 'chat',
+    baseSystemInstruction: MIRUO_SYSTEM_PROMPT,
+    clientNowIso: '2026-11-24T21:30:00.000Z',
+    clientTimeZone: 'UTC',
+    messages: [
+      {
+        id: 'prev-2',
+        role: 'assistant',
+        content: 'Earlier today we covered the draft.',
+        createdAt: todayMs,
+      },
+      {
+        id: 'curr-2',
+        role: 'user',
+        content: 'One more tweak.',
+        createdAt: Date.parse('2026-11-24T21:30:00.000Z'),
+      },
+    ],
+  });
+
+  assert.ok(!sameDay.packed.systemInstruction.includes('Calendar Day Transition:'));
+});
+
+test('prepareServerTurnContext respects clientTimeZone across UTC midnight boundaries in live and chat modes', async () => {
+  const sessionId = `day_change_tz_${Date.now()}`;
+  // Both timestamps are 2026-11-25 in UTC, but 2026-11-24 vs 2026-11-25 in America/Los_Angeles
+  const laPrevNightMs = Date.parse('2026-11-25T07:30:00.000Z'); // Nov 24 23:30 PST
+  const laNextDayIso = '2026-11-25T08:15:00.000Z'; // Nov 25 00:15 PST
+
+  const livePrepared = await prepareServerTurnContext({
+    sessionId,
+    channelMode: 'live',
+    baseSystemInstruction: MIRUO_SYSTEM_PROMPT,
+    clientNowIso: laNextDayIso,
+    clientTimeZone: 'America/Los_Angeles',
+    messages: [
+      {
+        id: 'la-1',
+        role: 'user',
+        content: 'Talk tomorrow!',
+        createdAt: laPrevNightMs,
+      },
+    ],
+  });
+
+  assert.ok(livePrepared.packed.systemInstruction.includes('Calendar Day Transition:'));
+  assert.ok(
+    livePrepared.packed.systemInstruction.includes(
+      'Wednesday, November 25, 2026 (2026-11-25, timezone: America/Los_Angeles)',
+    ),
+  );
+});
+
 

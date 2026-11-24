@@ -82,6 +82,22 @@ export function getDayKey(timestamp: number): string {
   return `${year}-${month}-${day}`;
 }
 
+export function getClientTimeContext(now: Date = new Date()): {
+  clientNowIso: string;
+  clientTimeZone?: string;
+} {
+  const clientNowIso = now.toISOString();
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof tz === 'string' && tz.trim()) {
+      return { clientNowIso, clientTimeZone: tz.trim() };
+    }
+  } catch {
+    // Ignore Intl timezone lookup issues
+  }
+  return { clientNowIso };
+}
+
 export function formatDayLabel(timestamp: number, now: number = Date.now()): string {
   const targetKey = getDayKey(timestamp);
   const todayKey = getDayKey(now);

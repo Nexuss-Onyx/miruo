@@ -63,6 +63,8 @@ export interface ChatRequestBody {
   userId?: unknown;
   enabledToolkits?: unknown;
   clientOrigin?: unknown;
+  clientNowIso?: unknown;
+  clientTimeZone?: unknown;
 }
 
 export interface TranscribeRequestBody {
@@ -83,6 +85,8 @@ export interface LiveTokenRequestBody {
   userId?: unknown;
   enabledToolkits?: unknown;
   clientOrigin?: unknown;
+  clientNowIso?: unknown;
+  clientTimeZone?: unknown;
 }
 
 export interface LiveToolCallInput {
@@ -646,6 +650,8 @@ export async function createChatSseStream(
     memorySnapshot: body.memorySnapshot,
     pueSnapshot: body.pueSnapshot,
     deepRecall: body.deepRecall,
+    ...(typeof body.clientNowIso === 'string' ? { clientNowIso: body.clientNowIso } : {}),
+    ...(typeof body.clientTimeZone === 'string' ? { clientTimeZone: body.clientTimeZone } : {}),
     ...(memoryCount > 40 || body.deepRecall
       ? {
           countTokensHook: async ({ systemInstruction: sys, contents: c, model }) => {
@@ -1367,6 +1373,8 @@ export async function createMiruoLiveToken(
     memorySnapshot: body.memorySnapshot,
     pueSnapshot: body.pueSnapshot,
     queryText: body.queryText,
+    ...(typeof body.clientNowIso === 'string' ? { clientNowIso: body.clientNowIso } : {}),
+    ...(typeof body.clientTimeZone === 'string' ? { clientTimeZone: body.clientTimeZone } : {}),
   });
   const systemInstruction = packed.systemInstruction;
   const excludeIds = new Set<string>(

@@ -30,6 +30,7 @@ import {
   flushClientMemoryBeacon,
   formatMessageTime,
   getClientMemorySessionId,
+  getClientTimeContext,
   getTimeAwareGreeting,
   groupMessagesByDay,
   loadTheme,
@@ -55,7 +56,7 @@ export default function App() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [isHomeView, setIsHomeView] = useState(false);
+  const [isHomeView, setIsHomeView] = useState(true);
   const [isLiveMode, setIsLiveMode] = useState(false);
   const [liveSurface, setLiveSurface] = useState<'voice' | 'keyboard'>('voice');
   const [lastLiveAssistantText, setLastLiveAssistantText] = useState('');
@@ -128,6 +129,7 @@ export default function App() {
       userId: miruoUserId,
       enabledToolkits: enabledConnectors,
       clientOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+      ...getClientTimeContext(),
     };
   }, [enabledConnectors, miruoUserId]);
 
@@ -563,6 +565,7 @@ export default function App() {
             userId: miruoUserId,
             enabledToolkits: enabledConnectors,
             clientOrigin: window.location.origin,
+            ...getClientTimeContext(),
           }),
           signal: controller.signal,
         });

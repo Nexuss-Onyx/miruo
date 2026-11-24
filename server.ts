@@ -53,6 +53,7 @@ import {
   resolveCallbackOrigin,
 } from './src/server/composioServer.js';
 import {
+  getCalendarDayKeyInTimeZone,
   prepareServerTurnContext,
   runServerMemorySync,
   type ServerTurnIncomingMessage,
@@ -85,6 +86,8 @@ interface StartSessionPayload {
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
+  clientNowIso?: string;
+  clientTimeZone?: string;
 }
 
 interface CycleModelPayload {
@@ -98,6 +101,8 @@ interface CycleModelPayload {
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
+  clientNowIso?: string;
+  clientTimeZone?: string;
 }
 
 interface AudioPayload {
@@ -116,6 +121,8 @@ interface TextPayload {
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
+  clientNowIso?: string;
+  clientTimeZone?: string;
 }
 
 interface StopPayload {
@@ -447,6 +454,9 @@ async function createServer() {
     let lastUserId = 'miruo-default-user';
     let lastEnabledToolkits: string[] = [];
     let lastClientOrigin = resolveCallbackOrigin(undefined);
+    let lastClientNowIso: string | undefined;
+    let lastClientTimeZone: string | undefined;
+    let activeSessionDayKey: string | null = null;
     let activeAgentSession: AgentToolSession | null = null;
     let turnInputTranscript = '';
     let turnOutputTranscript = '';
@@ -462,6 +472,8 @@ async function createServer() {
       userId?: string;
       enabledToolkits?: string[];
       clientOrigin?: string;
+      clientNowIso?: string;
+      clientTimeZone?: string;
     }) => {
       if (typeof payload.contextSummary === 'string') {
         lastContextSummary = payload.contextSummary;
@@ -487,6 +499,12 @@ async function createServer() {
       }
       if (typeof payload.clientOrigin === 'string' && payload.clientOrigin.trim()) {
         lastClientOrigin = resolveCallbackOrigin(payload.clientOrigin);
+      }
+      if (typeof payload.clientNowIso === 'string' && payload.clientNowIso.trim()) {
+        lastClientNowIso = payload.clientNowIso.trim();
+      }
+      if (typeof payload.clientTimeZone === 'string' && payload.clientTimeZone.trim()) {
+        lastClientTimeZone = payload.clientTimeZone.trim();
       }
     };
 
@@ -614,8 +632,13 @@ async function createServer() {
         contextSummary,
         memorySnapshot: lastMemorySnapshot,
         pueSnapshot: lastPueSnapshot,
+        ...(lastClientNowIso ? { clientNowIso: lastClientNowIso } : {}),
+        ...(lastClientTimeZone ? { clientTimeZone: lastClientTimeZone } : {}),
         ...(replayText ? { queryText: replayText } : {}),
       });
+      const parsedClientNow = lastClientNowIso ? Date.parse(lastClientNowIso) : Number.NaN;
+      const effectiveNowMs = Number.isFinite(parsedClientNow) ? parsedClientNow : Date.now();
+      activeSessionDayKey = getCalendarDayKeyInTimeZone(effectiveNowMs, lastClientTimeZone);
       lastSessionId = prepared.sessionId;
       lastMemorySnapshot = prepared.snapshot;
       lastPueSnapshot = prepared.pueSnapshot;
@@ -1021,6 +1044,26 @@ async function createServer() {
         turnInputTranscript = msg.text;
         turnOutputTranscript = '';
         applyClientContextUpdate(msg);
+
+        const parsedTurnNow = msg.clientNowIso ? Date.parse(msg.clientNowIso) : Number.NaN;
+        const turnNowMs = Number.isFinite(parsedTurnNow) ? parsedTurnNow : Date.now();
+        const turnDayKey = getCalendarDayKeyInTimeZone(turnNowMs, lastClientTimeZone);
+        if (activeSessionDayKey && turnDayKey !== activeSessionDayKey) {
+          try {
+            isClosing = true;
+            closeUpstream();
+            isClosing = false;
+            await connectWithFailover(tokens, new Set(), msg.text, 0, lastContextSummary);
+            return;
+          } catch (err) {
+            awaitingTurnResponse = false;
+            sendSafe(clientWs, {
+              type: 'error',
+              message: extractFriendlyGeminiError(err),
+            });
+            return;
+          }
+        }
 
         try {
           await ensureCapacityForTurn(tokens);

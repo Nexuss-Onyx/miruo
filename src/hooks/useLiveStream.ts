@@ -39,6 +39,8 @@ export interface LiveContextEnvelope {
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
+  clientNowIso?: string;
+  clientTimeZone?: string;
 }
 
 interface LiveTokenPayload {
@@ -146,6 +148,8 @@ export function useLiveStream({
   const userIdRef = useRef<string>('miruo-default-user');
   const enabledToolkitsRef = useRef<string[]>([]);
   const clientOriginRef = useRef<string>('');
+  const clientNowIsoRef = useRef<string>('');
+  const clientTimeZoneRef = useRef<string>('');
   const failedModelsRef = useRef<Set<string>>(new Set());
   const failoverInProgressRef = useRef<boolean>(false);
   const failoverCountRef = useRef<number>(0);
@@ -195,6 +199,12 @@ export function useLiveStream({
     }
     if (typeof env.clientOrigin === 'string' && env.clientOrigin.trim()) {
       clientOriginRef.current = env.clientOrigin.trim();
+    }
+    if (typeof env.clientNowIso === 'string' && env.clientNowIso.trim()) {
+      clientNowIsoRef.current = env.clientNowIso.trim();
+    }
+    if (typeof env.clientTimeZone === 'string' && env.clientTimeZone.trim()) {
+      clientTimeZoneRef.current = env.clientTimeZone.trim();
     }
   }, []);
 
@@ -593,6 +603,8 @@ export function useLiveStream({
               userId: userIdRef.current,
               enabledToolkits: enabledToolkitsRef.current,
               clientOrigin: origin,
+              clientNowIso: clientNowIsoRef.current || new Date().toISOString(),
+              ...(clientTimeZoneRef.current ? { clientTimeZone: clientTimeZoneRef.current } : {}),
               ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
               ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
             }),
@@ -642,6 +654,8 @@ export function useLiveStream({
                   userId: userIdRef.current,
                   enabledToolkits: enabledToolkitsRef.current,
                   clientOrigin: origin,
+                  clientNowIso: new Date().toISOString(),
+                  ...(clientTimeZoneRef.current ? { clientTimeZone: clientTimeZoneRef.current } : {}),
                   ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
                   ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
                 }),
@@ -833,6 +847,8 @@ export function useLiveStream({
               userId: userIdRef.current,
               enabledToolkits: enabledToolkitsRef.current,
               clientOrigin: origin,
+              clientNowIso: clientNowIsoRef.current || new Date().toISOString(),
+              ...(clientTimeZoneRef.current ? { clientTimeZone: clientTimeZoneRef.current } : {}),
               ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
               ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
               ...(opts.replayText ? { queryText: opts.replayText } : {}),

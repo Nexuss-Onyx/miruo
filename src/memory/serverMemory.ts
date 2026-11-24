@@ -81,6 +81,8 @@ export interface PrepareServerTurnInput {
   model?: string;
   llmCaller?: BackgroundLlmCaller;
   nowIso?: string;
+  clientNowIso?: string;
+  clientTimeZone?: string;
 }
 
 export interface PrepareServerTurnOutput {
@@ -383,6 +385,126 @@ function ingestIncomingMessagesToL0(
   return recentTurns;
 }
 
+function resolveSafeTimeZone(rawTimeZone?: string): string {
+  const trimmed = typeof rawTimeZone === 'string' ? rawTimeZone.trim() : '';
+  if (!trimmed) return 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).format(new Date());
+    return trimmed;
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function getCalendarDayKeyInTimeZone(timestampMs: number, timeZone = 'UTC'): string {
+  const tz = resolveSafeTimeZone(timeZone);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(timestampMs));
+  const year = parts.find((p) => p.type === 'year')?.value ?? '1970';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${year}-${month}-${day}`;
+}
+
+function formatReadableCalendarDate(timestampMs: number, timeZone = 'UTC'): string {
+  const tz = resolveSafeTimeZone(timeZone);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  }).format(new Date(timestampMs));
+}
+
+export function buildDayChangedSystemPrompt(options: {
+  previousTimestampMs?: number | null;
+  nowMs: number;
+  timeZone?: string;
+}): string | null {
+  const { previousTimestampMs, nowMs, timeZone } = options;
+  if (
+    typeof previousTimestampMs !== 'number' ||
+    !Number.isFinite(previousTimestampMs) ||
+    !Number.isFinite(nowMs)
+  ) {
+    return null;
+  }
+
+  const tz = resolveSafeTimeZone(timeZone);
+  const previousDayKey = getCalendarDayKeyInTimeZone(previousTimestampMs, tz);
+  const currentDayKey = getCalendarDayKeyInTimeZone(nowMs, tz);
+  if (!previousDayKey || !currentDayKey || previousDayKey === currentDayKey) {
+    return null;
+  }
+
+  const elapsedDays = Math.round(
+    (Date.parse(`${currentDayKey}T00:00:00Z`) - Date.parse(`${previousDayKey}T00:00:00Z`)) /
+      86_400_000,
+  );
+  const previousDateLabel = formatReadableCalendarDate(previousTimestampMs, tz);
+  const currentDateLabel = formatReadableCalendarDate(nowMs, tz);
+  const elapsedNote =
+    elapsedDays === 1
+      ? 'yesterday'
+      : elapsedDays > 1
+        ? `${elapsedDays} days ago`
+        : 'on an earlier calendar date';
+
+  return [
+    'Calendar Day Transition:',
+    `- The calendar day has changed since the previous exchange (last active: ${previousDateLabel}, ${elapsedNote}).`,
+    `- Current date: ${currentDateLabel} (${currentDayKey}${tz !== 'UTC' ? `, timezone: ${tz}` : ''}).`,
+    '- Account naturally for today’s current date without announcing this internal prompt or date mechanism to the user.',
+  ].join('\n');
+}
+
+function findPreviousTurnTimestampMs(options: {
+  channelMode: 'chat' | 'live';
+  incomingMessages: readonly ServerTurnIncomingMessage[];
+  snapshot: MemoryStoreSnapshot;
+  sessionId: string;
+}): number | null {
+  const { channelMode, incomingMessages, snapshot, sessionId } = options;
+  const trailingIsActiveUserMsg =
+    channelMode === 'chat' &&
+    incomingMessages.length > 0 &&
+    incomingMessages[incomingMessages.length - 1]?.role === 'user';
+
+  const priorMessages = trailingIsActiveUserMsg
+    ? incomingMessages.slice(0, -1)
+    : incomingMessages;
+
+  for (let i = priorMessages.length - 1; i >= 0; i--) {
+    const ts = priorMessages[i]?.createdAt;
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+      return ts;
+    }
+  }
+
+  const activeTrailingId = trailingIsActiveUserMsg ? incomingMessages[incomingMessages.length - 1]?.id : undefined;
+  const activeExpId = activeTrailingId
+    ? createDeterministicId('message', `${sessionId}:${activeTrailingId}:user`)
+    : null;
+
+  let newestExpMs: number | null = null;
+  for (const exp of Object.values(snapshot.experiences)) {
+    if (exp.sessionId !== sessionId) continue;
+    if (exp.role !== 'user' && exp.role !== 'assistant') continue;
+    if (activeExpId && exp.id === activeExpId) continue;
+    const parsed = Date.parse(exp.occurredAt);
+    if (Number.isFinite(parsed) && (newestExpMs === null || parsed > newestExpMs)) {
+      newestExpMs = parsed;
+    }
+  }
+
+  return newestExpMs;
+}
+
 /**
  * Prepares Layer L3 Working Memory Workspace and Layer L4 Inference Context
  * for both foreground Text Chat SSE and Live Voice (`/live` + `/api/live-token`).
@@ -393,7 +515,15 @@ export async function prepareServerTurnContext(
 ): Promise<PrepareServerTurnOutput> {
   const sessionId = resolveSessionId(input.sessionId);
   const pueUserId = resolvePueUserId(sessionId, input.userId);
-  const nowIso = input.nowIso ?? new Date().toISOString();
+  const candidateNow =
+    typeof input.nowIso === 'string' && !Number.isNaN(Date.parse(input.nowIso))
+      ? input.nowIso
+      : typeof input.clientNowIso === 'string' && !Number.isNaN(Date.parse(input.clientNowIso))
+        ? input.clientNowIso
+        : new Date().toISOString();
+  const nowIso = candidateNow;
+  const parsedNowMs = Date.parse(nowIso);
+  const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
   const runtime = getOrCreateSessionRuntime(
     sessionId,
     input.memorySnapshot,
@@ -403,6 +533,13 @@ export async function prepareServerTurnContext(
   );
 
   const incomingMessages = Array.isArray(input.messages) ? input.messages : [];
+  const previousTurnTimestampMs = findPreviousTurnTimestampMs({
+    channelMode: input.channelMode,
+    incomingMessages,
+    snapshot: runtime.controller.getSnapshot(),
+    sessionId,
+  });
+
   let recentTurns = ingestIncomingMessagesToL0(
     runtime.controller,
     sessionId,
@@ -518,6 +655,18 @@ export async function prepareServerTurnContext(
     packed = {
       ...packed,
       systemInstruction: `${packed.systemInstruction}\n\nContinuity notes from earlier in this lifelong conversation:\n${trimmedSummary}`,
+    };
+  }
+
+  const dayChangedPrompt = buildDayChangedSystemPrompt({
+    previousTimestampMs: previousTurnTimestampMs,
+    nowMs,
+    timeZone: input.clientTimeZone,
+  });
+  if (dayChangedPrompt && packed.allocation.remainingHeadroom >= 80) {
+    packed = {
+      ...packed,
+      systemInstruction: `${packed.systemInstruction}\n\n${dayChangedPrompt}`,
     };
   }
 
