@@ -31,16 +31,16 @@
 ## Phase 2 (P3.2) — Persistent Repository, v2 Adapters & Signal Extraction Worker
 **Goal:** Establish read-only adapters over the completed v2 Memory Engine, a durable/isolated v3 Understanding Repository, and the structured-JSON Personal Signal Extraction Worker.
 
-- [ ] **2.1 Personal Understanding Repository & Portable Snapshot (`src/pue/repository.ts`)**
+- [x] **2.1 Personal Understanding Repository & Portable Snapshot (`src/pue/repository.ts`)**
   - Define `UnderstandingRepository` interface (`createProposal`, `getAssertions`, `commitChanges`, `applyCorrection`, `getProfileRevision`, `getProposalByIdempotencyKey`, `markProposalStatus`, `listDeadLetterProposals`, `deleteUserUnderstanding`).
   - Implement strict `userId`-isolated adapters (`InMemoryUnderstandingRepository` + `BrowserStorageUnderstandingRepository` under dedicated storage key `miruo_v3_pue_v1` + compact portable transport serializer/merger `src/pue/transport.ts`), ensuring v2 transcripts/experiences are **never** duplicated into v3 records.
-- [ ] **2.2 v2 Event & Historical Evidence Adapters (`src/pue/v2Adapters.ts`)**
+- [x] **2.2 v2 Event & Historical Evidence Adapters (`src/pue/v2Adapters.ts`)**
   - Build `MemoryEventAdapter` consuming completed v2 `ExperienceRecord` / `MemoryRecord` events (`msg_*`, `ep_*`, `mem_*`) with checkpoint tracking and idempotency keys so retries never duplicate extraction jobs.
   - Build `MemoryEvidenceProvider` (`searchEvidence`, `getEvidenceByIds`) backed strictly by v2 `retrieveFromMemorySnapshot` / L0-L2 snapshot lookup, enforcing `userId`/session isolation and read-only guarantees against v2 stores.
-- [ ] **2.3 Personal Signal Extraction Worker (`src/pue/extractorWorker.ts`)**
+- [x] **2.3 Personal Signal Extraction Worker (`src/pue/extractorWorker.ts`)**
   - Implement LLM-powered extraction reusing v2's `invokeBackgroundStructuredWorker` (`v1beta` + `globalChatRouter` + 500-RPD Gemini Flash Lite failover).
   - Separate `explicit` statements from `inferred` candidates, attach valid v2 `sourceMemoryIds`, omit unsupported/clinical claims, and persist normalized `UnderstandingProposal` entries (never writing active profile records directly).
-- [ ] **2.4 Unit Tests (`src/pue/extractor.test.ts`)**
+- [x] **2.4 Unit Tests (`src/pue/extractor.test.ts`)**
   - Verify repository `userId` isolation and idempotency, read-only v2 adapter queries, empty candidate handling on trivial banter, explicit vs inferred classification, and extraction proposal persistence.
 
 ---

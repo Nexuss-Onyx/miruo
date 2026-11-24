@@ -59,7 +59,10 @@ export type BackgroundWorkerName =
   | 'consolidation_manager'
   | 'knowledge_synthesizer'
   | 'memory_retriever_planner'
-  | 'integrity_auditor';
+  | 'integrity_auditor'
+  | 'pue_signal_extractor'
+  | 'pue_evidence_evaluator'
+  | 'pue_pattern_consolidator';
 
 export interface BackgroundLlmRequest {
   worker: BackgroundWorkerName;
