@@ -13,7 +13,6 @@ import {
 import {
   ApiHttpError,
   buildLiveConnectConfig,
-  buildMiruoSystemInstruction,
   buildOrderedLiveModelCandidates,
   createChatSseStream,
   createMiruoLiveToken,
@@ -21,12 +20,20 @@ import {
   discoverBidiLiveModels,
   extractFriendlyGeminiError,
   globalLiveRouter,
+  loadMiruoPersonaPrompt,
   requireMiruoApiKey,
+  syncMiruoMemory,
   transcribeMiruoAudio,
   type ChatRequestBody,
   type LiveTokenRequestBody,
+  type MemorySyncRequestBody,
   type TranscribeRequestBody,
 } from './src/server/miruoApi.js';
+import {
+  prepareServerTurnContext,
+  runServerMemorySync,
+} from './src/memory/serverMemory.js';
+import type { MemoryStoreSnapshot } from './src/memory/store.js';
 import {
   estimateAudioChunkTokens,
   estimateTextTokens,
@@ -46,12 +53,16 @@ interface StartSessionPayload {
   type: 'start';
   cycleStep?: number;
   contextSummary?: string;
+  sessionId?: string;
+  memorySnapshot?: MemoryStoreSnapshot;
 }
 
 interface CycleModelPayload {
   type: 'cycle_model';
   cycleStep?: number;
   contextSummary?: string;
+  sessionId?: string;
+  memorySnapshot?: MemoryStoreSnapshot;
 }
 
 interface AudioPayload {
@@ -63,6 +74,8 @@ interface TextPayload {
   type: 'text';
   text: string;
   contextSummary?: string;
+  sessionId?: string;
+  memorySnapshot?: MemoryStoreSnapshot;
 }
 
 interface StopPayload {
@@ -145,6 +158,20 @@ async function createServer() {
     }
   });
 
+  app.post('/api/memory-sync', async (req, res) => {
+    try {
+      const result = await syncMiruoMemory((req.body || {}) as MemorySyncRequestBody);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+      } else {
+        const message = err instanceof Error ? err.message : 'Unable to sync background memory.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -177,6 +204,11 @@ async function createServer() {
     let receivedAnyMessage = false;
     let lastPendingText: string | null = null;
     let lastContextSummary = '';
+    let lastSessionId = 'default_stream';
+    let lastMemorySnapshot: MemoryStoreSnapshot | undefined;
+    let turnInputTranscript = '';
+    let turnOutputTranscript = '';
+    let turnSeq = 0;
     let failoverInProgress = false;
 
     const closeUpstream = () => {
@@ -189,6 +221,57 @@ async function createServer() {
         }
         liveSession = null;
       }
+    };
+
+    const scheduleLiveTurnMemorySync = (userText: string, assistantText: string) => {
+      const cleanUser = userText.trim();
+      const cleanAssistant = assistantText.trim();
+      if (!cleanUser && !cleanAssistant) return;
+
+      turnSeq += 1;
+      const nowIso = new Date().toISOString();
+      const turns = [
+        ...(cleanUser
+          ? [
+              {
+                id: `live_u_${Date.now()}_${turnSeq}`,
+                role: 'user' as const,
+                content: cleanUser,
+                occurredAt: nowIso,
+                channel: 'live' as const,
+              },
+            ]
+          : []),
+        ...(cleanAssistant
+          ? [
+              {
+                id: `live_a_${Date.now()}_${turnSeq}`,
+                role: 'assistant' as const,
+                content: cleanAssistant,
+                occurredAt: nowIso,
+                channel: 'live' as const,
+              },
+            ]
+          : []),
+      ];
+
+      void runServerMemorySync({
+        sessionId: lastSessionId,
+        turns,
+        memorySnapshot: lastMemorySnapshot,
+        queued: true,
+        nowIso,
+      })
+        .then((synced) => {
+          lastMemorySnapshot = synced.memorySnapshot;
+          sendSafe(clientWs, {
+            type: 'memory_sync',
+            memorySnapshot: synced.memorySnapshot,
+          });
+        })
+        .catch(() => {
+          // Non-blocking: live voice flow never fails on background cognition
+        });
     };
 
     const dispatchTextToSession = (
@@ -214,7 +297,17 @@ async function createServer() {
     ): Promise<void> => {
       const apiKey = requireMiruoApiKey('Miruo live voice service is not configured yet.');
       const ai = createServerGenAIClient(apiKey, 'v1beta');
-      const systemInstruction = buildMiruoSystemInstruction(contextSummary, 'live');
+      const prepared = await prepareServerTurnContext({
+        sessionId: lastSessionId,
+        channelMode: 'live',
+        baseSystemInstruction: loadMiruoPersonaPrompt(),
+        contextSummary,
+        memorySnapshot: lastMemorySnapshot,
+        ...(replayText ? { queryText: replayText } : {}),
+      });
+      lastSessionId = prepared.sessionId;
+      lastMemorySnapshot = prepared.snapshot;
+      const systemInstruction = prepared.packed.systemInstruction;
       const discoveredBidiModels = await discoverBidiLiveModels(apiKey);
       const candidates = buildOrderedLiveModelCandidates({
         router: globalLiveRouter,
@@ -257,6 +350,7 @@ async function createServer() {
                 }
 
                 if (content.inputTranscription?.text) {
+                  turnInputTranscript = `${turnInputTranscript} ${content.inputTranscription.text}`.trim();
                   globalLiveRouter.recordTokens(
                     tier.id,
                     estimateTextTokens(content.inputTranscription.text),
@@ -269,6 +363,7 @@ async function createServer() {
 
                 if (content.outputTranscription?.text) {
                   receivedTurnOutput = true;
+                  turnOutputTranscript = `${turnOutputTranscript}${content.outputTranscription.text}`.trimStart();
                   globalLiveRouter.recordTokens(
                     tier.id,
                     estimateTextTokens(content.outputTranscription.text),
@@ -293,6 +388,7 @@ async function createServer() {
                   }
                   if (part.text) {
                     receivedTurnOutput = true;
+                    turnOutputTranscript = `${turnOutputTranscript}${part.text}`.trimStart();
                     globalLiveRouter.recordTokens(tier.id, estimateTextTokens(part.text));
                     sendSafe(clientWs, {
                       type: 'output_text',
@@ -313,7 +409,12 @@ async function createServer() {
 
                 if (content.turnComplete) {
                   awaitingTurnResponse = false;
+                  const completedUser = turnInputTranscript || lastPendingText || '';
+                  const completedAssistant = turnOutputTranscript;
+                  turnInputTranscript = '';
+                  turnOutputTranscript = '';
                   lastPendingText = null;
+                  scheduleLiveTurnMemorySync(completedUser, completedAssistant);
                   sendSafe(clientWs, { type: 'turn_complete' });
                 }
               },
@@ -434,7 +535,15 @@ async function createServer() {
         awaitingTurnResponse = false;
         receivedTurnOutput = false;
         lastPendingText = null;
+        turnInputTranscript = '';
+        turnOutputTranscript = '';
         lastContextSummary = typeof msg.contextSummary === 'string' ? msg.contextSummary : '';
+        if (typeof msg.sessionId === 'string' && msg.sessionId.trim()) {
+          lastSessionId = msg.sessionId.trim();
+        }
+        if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
+          lastMemorySnapshot = msg.memorySnapshot;
+        }
 
         const cycleStep = typeof msg.cycleStep === 'number' ? msg.cycleStep : 0;
 
@@ -463,6 +572,12 @@ async function createServer() {
         if (typeof msg.contextSummary === 'string') {
           lastContextSummary = msg.contextSummary;
         }
+        if (typeof msg.sessionId === 'string' && msg.sessionId.trim()) {
+          lastSessionId = msg.sessionId.trim();
+        }
+        if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
+          lastMemorySnapshot = msg.memorySnapshot;
+        }
 
         isClosing = true;
         closeUpstream();
@@ -470,6 +585,8 @@ async function createServer() {
         awaitingTurnResponse = false;
         receivedTurnOutput = false;
         lastPendingText = null;
+        turnInputTranscript = '';
+        turnOutputTranscript = '';
 
         const switchOp = connectWithFailover(
           400,
@@ -517,8 +634,16 @@ async function createServer() {
         awaitingTurnResponse = true;
         receivedTurnOutput = false;
         lastPendingText = msg.text;
+        turnInputTranscript = msg.text;
+        turnOutputTranscript = '';
         if (typeof msg.contextSummary === 'string') {
           lastContextSummary = msg.contextSummary;
+        }
+        if (typeof msg.sessionId === 'string' && msg.sessionId.trim()) {
+          lastSessionId = msg.sessionId.trim();
+        }
+        if (msg.memorySnapshot && msg.memorySnapshot.schemaVersion === 2) {
+          lastMemorySnapshot = msg.memorySnapshot;
         }
 
         try {

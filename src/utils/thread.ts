@@ -1,3 +1,16 @@
+import { createDeterministicId, type ExperienceChannel } from '../memory/contracts';
+import { MemoryController } from '../memory/controller';
+import {
+  BrowserStorageMemoryStoreAdapter,
+  type MemoryStoreSnapshot,
+} from '../memory/store';
+import {
+  buildCompactMemoryTransportSnapshot,
+  DEFAULT_STREAM_SESSION_ID,
+  isValidMemorySnapshot,
+  mergeMemorySnapshots,
+} from '../memory/transport';
+
 export type MessageRole = 'user' | 'assistant';
 
 export type ThemePolarity = 'dark' | 'light';
@@ -26,18 +39,24 @@ export interface DayGroup {
 
 export interface ContextPayload {
   messages: Array<{
+    id?: string;
     role: MessageRole;
     content: string;
+    createdAt?: number;
     attachment?: {
       mimeType: string;
       data: string;
+      name?: string;
     };
   }>;
   contextSummary: string;
+  sessionId?: string;
+  memorySnapshot?: MemoryStoreSnapshot;
 }
 
 export const STREAM_STORAGE_KEY = 'miruo_stream_v1';
 export const THEME_STORAGE_KEY = 'miruo_theme_v1';
+export const MEMORY_SESSION_STORAGE_KEY = 'miruo_v2_session_id_v1';
 
 export function createMessageId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -297,5 +316,185 @@ export function saveTheme(theme: ThemePolarity): void {
     window.localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {
     // Ignore storage write failures
+  }
+}
+
+let sharedBrowserMemoryAdapter: BrowserStorageMemoryStoreAdapter | null = null;
+
+function getBrowserMemoryAdapter(): BrowserStorageMemoryStoreAdapter {
+  if (!sharedBrowserMemoryAdapter) {
+    sharedBrowserMemoryAdapter = new BrowserStorageMemoryStoreAdapter();
+  }
+  return sharedBrowserMemoryAdapter;
+}
+
+export function getClientMemorySessionId(): string {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return DEFAULT_STREAM_SESSION_ID;
+  }
+  try {
+    const existing = window.localStorage.getItem(MEMORY_SESSION_STORAGE_KEY);
+    if (existing && existing.trim()) {
+      return existing.trim();
+    }
+    window.localStorage.setItem(MEMORY_SESSION_STORAGE_KEY, DEFAULT_STREAM_SESSION_ID);
+  } catch {
+    // Ignore storage read/write issues
+  }
+  return DEFAULT_STREAM_SESSION_ID;
+}
+
+export function getClientMemoryEnvelope(
+  messages: readonly ChatMessage[] = [],
+): { sessionId: string; memorySnapshot: MemoryStoreSnapshot } {
+  const sessionId = getClientMemorySessionId();
+  const adapter = getBrowserMemoryAdapter();
+  const controller = new MemoryController(adapter);
+  if (messages.length > 0) {
+    controller.migrateLegacyMessages(messages, sessionId);
+  }
+  return {
+    sessionId,
+    memorySnapshot: buildCompactMemoryTransportSnapshot(controller.getSnapshot()),
+  };
+}
+
+export function buildHierarchicalContextPayload(
+  messages: ChatMessage[],
+  maxRecentTurns: number = 16,
+): ContextPayload {
+  const base = buildContextPayload(messages, maxRecentTurns);
+  const valid = messages.filter(
+    (m) => !m.isError && (m.content.trim().length > 0 || Boolean(m.attachment)),
+  );
+  const recentSlice = valid.length <= maxRecentTurns ? valid : valid.slice(valid.length - maxRecentTurns);
+  const { sessionId, memorySnapshot } = getClientMemoryEnvelope(valid);
+
+  return {
+    messages: recentSlice.map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      createdAt: m.createdAt,
+      ...(m.attachment
+        ? {
+            attachment: {
+              mimeType: m.attachment.mimeType,
+              data: m.attachment.data,
+              name: m.attachment.name,
+            },
+          }
+        : {}),
+    })),
+    contextSummary: base.contextSummary,
+    sessionId,
+    memorySnapshot,
+  };
+}
+
+export function applyIncomingMemorySnapshot(incoming: unknown): MemoryStoreSnapshot | null {
+  if (!isValidMemorySnapshot(incoming)) {
+    return null;
+  }
+  const adapter = getBrowserMemoryAdapter();
+  const merged = mergeMemorySnapshots(adapter.readSnapshot(), incoming);
+  adapter.writeSnapshot(merged);
+  return merged;
+}
+
+export function commitClientExperienceTurns(
+  turns: ReadonlyArray<{
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    createdAt?: number;
+    channel?: ExperienceChannel;
+    attachment?: {
+      name: string;
+      mimeType: string;
+    };
+  }>,
+  channel: ExperienceChannel = 'chat',
+): MemoryStoreSnapshot {
+  const sessionId = getClientMemorySessionId();
+  const adapter = getBrowserMemoryAdapter();
+  const controller = new MemoryController(adapter);
+
+  for (const turn of turns) {
+    const trimmed = turn.content.trim();
+    if (!trimmed && !turn.attachment) continue;
+    const occurredAt =
+      typeof turn.createdAt === 'number' && Number.isFinite(turn.createdAt)
+        ? new Date(turn.createdAt).toISOString()
+        : new Date().toISOString();
+    const deterministicId = createDeterministicId(
+      'message',
+      `${sessionId}:${turn.id}:${turn.role}`,
+    );
+
+    try {
+      controller.appendExperience({
+        id: deterministicId,
+        sessionId,
+        channel: turn.channel ?? channel,
+        role: turn.role,
+        content: trimmed || `[Attachment: ${turn.attachment?.name ?? 'file'}]`,
+        occurredAt,
+        ...(turn.attachment
+          ? {
+              attachmentMeta: {
+                name: turn.attachment.name,
+                mimeType: turn.attachment.mimeType,
+              },
+            }
+          : {}),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return buildCompactMemoryTransportSnapshot(controller.getSnapshot());
+}
+
+export async function syncClientMemoryInBackground(params: {
+  sessionId?: string;
+  turns: ReadonlyArray<{
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    occurredAt?: string;
+    channel?: ExperienceChannel;
+    attachmentMeta?: {
+      name: string;
+      mimeType: string;
+    };
+  }>;
+}): Promise<void> {
+  if (typeof fetch !== 'function' || params.turns.length === 0) {
+    return;
+  }
+
+  const sessionId = params.sessionId ?? getClientMemorySessionId();
+  const adapter = getBrowserMemoryAdapter();
+  const memorySnapshot = buildCompactMemoryTransportSnapshot(adapter.readSnapshot());
+
+  try {
+    const response = await fetch('/api/memory-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        turns: params.turns,
+        memorySnapshot,
+      }),
+    });
+    if (!response.ok) return;
+    const data = (await response.json()) as { memorySnapshot?: unknown };
+    if (data?.memorySnapshot) {
+      applyIncomingMemorySnapshot(data.memorySnapshot);
+    }
+  } catch {
+    // Background memory sync is strictly silent and non-blocking
   }
 }

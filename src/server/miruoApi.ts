@@ -13,21 +13,34 @@ import {
   TieredRateAwareRouter,
   type TierModelConfig,
 } from '../../lucy-ai/src/lib/rateRouter.js';
+import type { CoordinatorTurnInput } from '../memory/backgroundCoordinator.js';
+import {
+  prepareServerTurnContext,
+  recordCompletedTurnExperiences,
+  runServerMemorySync,
+} from '../memory/serverMemory.js';
+import type { MemoryStoreSnapshot } from '../memory/store.js';
 
 export interface IncomingAttachment {
   mimeType: string;
   data: string;
+  name?: string;
 }
 
 export interface IncomingMessage {
+  id?: string;
   role: 'user' | 'assistant';
   content: string;
+  createdAt?: number;
   attachment?: IncomingAttachment;
 }
 
 export interface ChatRequestBody {
   messages?: IncomingMessage[];
   contextSummary?: string;
+  sessionId?: string;
+  memorySnapshot?: MemoryStoreSnapshot;
+  deepRecall?: boolean;
 }
 
 export interface TranscribeRequestBody {
@@ -40,6 +53,20 @@ export interface LiveTokenRequestBody {
   contextSummary?: string;
   excludeIds?: string[];
   excludeModels?: string[];
+  sessionId?: string;
+  memorySnapshot?: MemoryStoreSnapshot;
+  queryText?: string;
+}
+
+export interface MemorySyncRequestBody {
+  sessionId?: string;
+  turns?: CoordinatorTurnInput[];
+  memorySnapshot?: MemoryStoreSnapshot;
+  forceConsolidation?: boolean;
+  forceSynthesis?: boolean;
+  forceAudit?: boolean;
+  skipLlmExtraction?: boolean;
+  queued?: boolean;
 }
 
 export interface LiveTokenResponse {
@@ -484,11 +511,38 @@ export async function createChatSseStream(
   }
 
   const apiKey = requireMiruoApiKey('Unable to reach Miruo right now. Check your API configuration.');
-  const ai = createServerGenAIClient(apiKey);
-  const systemInstruction = buildMiruoSystemInstruction(body.contextSummary, 'chat');
+  const ai = createServerGenAIClient(apiKey, 'v1beta');
+  const memoryCount = body.memorySnapshot?.memories
+    ? Object.keys(body.memorySnapshot.memories).length
+    : 0;
+
+  const { sessionId, packed } = await prepareServerTurnContext({
+    sessionId: body.sessionId,
+    channelMode: 'chat',
+    baseSystemInstruction: loadMiruoPersonaPrompt(),
+    messages,
+    contextSummary: body.contextSummary,
+    memorySnapshot: body.memorySnapshot,
+    deepRecall: body.deepRecall,
+    ...(memoryCount > 40 || body.deepRecall
+      ? {
+          countTokensHook: async ({ systemInstruction: sys, contents: c, model }) => {
+            const res = await ai.models.countTokens({
+              model: model ?? 'gemini-2.5-flash',
+              contents: c,
+              config: { systemInstruction: sys },
+            });
+            return res.totalTokens ?? null;
+          },
+        }
+      : {}),
+  });
+
+  const systemInstruction = packed.systemInstruction;
+  const activeMessages = packed.recentMessages.length > 0 ? packed.recentMessages : messages;
 
   let estimatedInputChars = systemInstruction.length;
-  const contents = messages.map((m) => {
+  const contents = activeMessages.map((m) => {
     const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
     if (m.attachment?.data && m.attachment?.mimeType) {
       parts.push({
@@ -509,7 +563,10 @@ export async function createChatSseStream(
     };
   });
 
-  const estimatedTokens = estimateTextTokens('x'.repeat(Math.max(16, estimatedInputChars)));
+  const estimatedTokens = Math.max(
+    packed.allocation.totalEstimatedTokens,
+    estimateTextTokens('x'.repeat(Math.max(16, estimatedInputChars))),
+  );
   const discoveredModels = await discoverGenerateContentModels(apiKey);
   const candidates = buildOrderedChatModelCandidates({
     router: globalChatRouter,
@@ -570,6 +627,8 @@ export async function createChatSseStream(
   const encoder = new TextEncoder();
   const routedTierId = activeTier.id;
   const iterator = activeIterator;
+  const latestUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+  const traceId = packed.retrievalTrace.traceId;
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -591,7 +650,50 @@ export async function createChatSseStream(
         if (totalOutput) {
           globalChatRouter.recordTokens(routedTierId, estimateTextTokens(totalOutput));
         }
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true })}\n\n`));
+
+        const completedTurns: CoordinatorTurnInput[] = [];
+        if (latestUserMsg && (latestUserMsg.content.trim() || latestUserMsg.attachment)) {
+          completedTurns.push({
+            ...(latestUserMsg.id ? { id: latestUserMsg.id } : {}),
+            role: 'user',
+            content: latestUserMsg.content,
+            channel: 'chat',
+            ...(typeof latestUserMsg.createdAt === 'number'
+              ? { occurredAt: new Date(latestUserMsg.createdAt).toISOString() }
+              : {}),
+            ...(latestUserMsg.attachment?.mimeType
+              ? {
+                  attachmentMeta: {
+                    name: latestUserMsg.attachment.name ?? 'attachment',
+                    mimeType: latestUserMsg.attachment.mimeType,
+                  },
+                }
+              : {}),
+          });
+        }
+        if (totalOutput.trim()) {
+          completedTurns.push({
+            role: 'assistant',
+            content: totalOutput.trim(),
+            channel: 'chat',
+          });
+        }
+
+        const updatedSnapshot = recordCompletedTurnExperiences({
+          sessionId,
+          channel: 'chat',
+          turns: completedTurns,
+        });
+
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              done: true,
+              memorySnapshot: updatedSnapshot,
+              traceId,
+            })}\n\n`,
+          ),
+        );
       } catch (err) {
         globalChatRouter.markErrorCooldown(routedTierId, 60_000);
         const message = extractFriendlyGeminiError(err);
@@ -821,7 +923,15 @@ export async function createMiruoLiveToken(
   const apiKey = requireMiruoApiKey('Miruo live voice service is not configured yet.');
   const ai = createServerGenAIClient(apiKey, 'v1alpha');
 
-  const systemInstruction = buildMiruoSystemInstruction(body.contextSummary, 'live');
+  const { packed } = await prepareServerTurnContext({
+    sessionId: body.sessionId,
+    channelMode: 'live',
+    baseSystemInstruction: loadMiruoPersonaPrompt(),
+    contextSummary: body.contextSummary,
+    memorySnapshot: body.memorySnapshot,
+    queryText: body.queryText,
+  });
+  const systemInstruction = packed.systemInstruction;
   const excludeIds = new Set<string>(
     Array.isArray(body.excludeIds)
       ? body.excludeIds.filter((id): id is string => typeof id === 'string')
@@ -934,4 +1044,17 @@ export async function createMiruoLiveToken(
     502,
     extractFriendlyGeminiError(lastErr ?? new Error('Miruo live voice is temporarily unavailable.')),
   );
+}
+
+export async function syncMiruoMemory(body: MemorySyncRequestBody = {}) {
+  return runServerMemorySync({
+    sessionId: body.sessionId,
+    turns: Array.isArray(body.turns) ? body.turns : [],
+    memorySnapshot: body.memorySnapshot,
+    forceConsolidation: body.forceConsolidation,
+    forceSynthesis: body.forceSynthesis,
+    forceAudit: body.forceAudit,
+    skipLlmExtraction: body.skipLlmExtraction,
+    queued: body.queued,
+  });
 }

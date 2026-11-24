@@ -91,10 +91,10 @@
 ## Phase 6 — Foreground Integration (Chat SSE + Live Voice) & End-to-End Verification
 **Goal:** Wire the hierarchical memory L3/L4 pipeline seamlessly into both Chat and Live Voice with zero UI changes and full verification.
 
-- [ ] **6.1 Request & Transport Plumbing (Zero UI Changes)**
+- [x] **6.1 Request & Transport Plumbing (Zero UI Changes)**
   - Update client payload assembly (`src/utils/thread.ts` / `App.tsx` hook internals) + `/api/chat` + `/live` + `/api/live-token` to pass compact WMW/session state silently while persisting updated L0/L1/L2 memory envelopes under the hood.
   - Keep `MIRUO_PERSONA.md` intact as the System Instructions layer inside L4.
-- [ ] **6.2 Full Verification Gate**
+- [x] **6.2 Full Verification Gate**
   - Run complete `node:test` suite (`tsx --test`), `vite build`, `tsc --noEmit`, and Vercel `NodeNext` ESM verification (`api/*.ts`).
   - Verify multi-turn recall in headless Chromium (`playwright-cli`) across both Text Chat and Live Voice (including simulated Vercel `liveWs: false` token mode), confirming zero UI drift, zero leaked memory-system terminology, and zero console errors.
   - Inspect internal `RetrievalTrace` logs during test runs to confirm metadata-first navigation accuracy.

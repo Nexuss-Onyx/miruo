@@ -14,9 +14,13 @@ import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
 import { useLiveStream } from './hooks/useLiveStream';
 import {
+  applyIncomingMemorySnapshot,
   buildContextPayload,
+  buildHierarchicalContextPayload,
+  commitClientExperienceTurns,
   createMessageId,
   formatMessageTime,
+  getClientMemoryEnvelope,
   getTimeAwareGreeting,
   groupMessagesByDay,
   loadTheme,
@@ -24,6 +28,7 @@ import {
   saveTheme,
   saveThread,
   searchMessages,
+  syncClientMemoryInBackground,
   type ChatMessage,
   type MessageAttachment,
   type ThemePolarity,
@@ -50,24 +55,55 @@ export default function App() {
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isNearBottomRef = useRef(true);
+  const pendingLiveTurnsRef = useRef<
+    Array<{ id: string; role: 'user' | 'assistant'; content: string; occurredAt: string }>
+  >([]);
 
   const handleLiveTurnMessage = useCallback((role: 'user' | 'assistant', content: string) => {
     const trimmed = content.trim();
     if (!trimmed) return;
+    const msgId = createMessageId();
+    const createdAt = Date.now();
+    const occurredAt = new Date(createdAt).toISOString();
+
     if (role === 'user') {
       setLastLiveAssistantText('');
     } else {
       setLastLiveAssistantText(trimmed);
     }
+
     setMessages((prev) => [
       ...prev,
       {
-        id: createMessageId(),
+        id: msgId,
         role,
         content: trimmed,
-        createdAt: Date.now(),
+        createdAt,
       },
     ]);
+
+    commitClientExperienceTurns(
+      [{ id: msgId, role, content: trimmed, createdAt, channel: 'live' }],
+      'live',
+    );
+
+    pendingLiveTurnsRef.current.push({ id: msgId, role, content: trimmed, occurredAt });
+    if (role === 'assistant') {
+      const turnsToSync = pendingLiveTurnsRef.current.splice(0);
+      void syncClientMemoryInBackground({
+        turns: turnsToSync.map((t) => ({
+          id: t.id,
+          role: t.role,
+          content: t.content,
+          occurredAt: t.occurredAt,
+          channel: 'live',
+        })),
+      });
+    }
+  }, []);
+
+  const handleLiveMemorySync = useCallback((snapshot: Parameters<typeof applyIncomingMemorySnapshot>[0]) => {
+    applyIncomingMemorySnapshot(snapshot);
   }, []);
 
   const {
@@ -80,7 +116,10 @@ export default function App() {
     startSession: startLiveSession,
     endSession: endLiveSession,
     sendTextPrompt: sendLiveTextPrompt,
-  } = useLiveStream({ onTurnMessage: handleLiveTurnMessage });
+  } = useLiveStream({
+    onTurnMessage: handleLiveTurnMessage,
+    onMemorySync: handleLiveMemorySync,
+  });
 
   const handleEnterLive = useCallback(() => {
     setIsSearchOpen(false);
@@ -90,7 +129,8 @@ export default function App() {
     setLiveSurface('voice');
     setIsLiveMode(true);
     const { contextSummary } = buildContextPayload(messages);
-    void startLiveSession({ withMic: true, contextSummary });
+    const { sessionId, memorySnapshot } = getClientMemoryEnvelope(messages);
+    void startLiveSession({ withMic: true, contextSummary, sessionId, memorySnapshot });
   }, [messages, startLiveSession]);
 
   const handleExitLive = useCallback(() => {
@@ -179,7 +219,8 @@ export default function App() {
         if (!trimmed) return;
         setInputValue('');
         const { contextSummary } = buildContextPayload(messages);
-        void sendLiveTextPrompt(trimmed, contextSummary);
+        const { sessionId, memorySnapshot } = getClientMemoryEnvelope(messages);
+        void sendLiveTextPrompt(trimmed, contextSummary, { sessionId, memorySnapshot });
         return;
       }
 
@@ -223,7 +264,7 @@ export default function App() {
       abortControllerRef.current = controller;
 
       try {
-        const payload = buildContextPayload(currentThread);
+        const payload = buildHierarchicalContextPayload(currentThread);
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -272,6 +313,7 @@ export default function App() {
               text?: string;
               done?: boolean;
               error?: string;
+              memorySnapshot?: unknown;
             };
 
             if (parsed.error) {
@@ -283,6 +325,9 @@ export default function App() {
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, content: snapshot } : m)),
               );
+            }
+            if (parsed.memorySnapshot) {
+              applyIncomingMemorySnapshot(parsed.memorySnapshot);
             }
           }
         }
@@ -299,6 +344,50 @@ export default function App() {
                 : m,
             ),
           );
+        } else {
+          const lastUserMsg = [...currentThread].reverse().find((m) => m.role === 'user');
+          const finishedAt = Date.now();
+          const turnsToCommit = [
+            ...(lastUserMsg
+              ? [
+                  {
+                    id: lastUserMsg.id,
+                    role: 'user' as const,
+                    content: lastUserMsg.content,
+                    createdAt: lastUserMsg.createdAt,
+                    channel: 'chat' as const,
+                    ...(lastUserMsg.attachment
+                      ? {
+                          attachment: {
+                            name: lastUserMsg.attachment.name,
+                            mimeType: lastUserMsg.attachment.mimeType,
+                          },
+                        }
+                      : {}),
+                  },
+                ]
+              : []),
+            {
+              id: assistantId,
+              role: 'assistant' as const,
+              content: accumulated.trim(),
+              createdAt: finishedAt,
+              channel: 'chat' as const,
+            },
+          ];
+
+          commitClientExperienceTurns(turnsToCommit, 'chat');
+          void syncClientMemoryInBackground({
+            sessionId: payload.sessionId,
+            turns: turnsToCommit.map((t) => ({
+              id: t.id,
+              role: t.role,
+              content: t.content,
+              occurredAt: new Date(t.createdAt).toISOString(),
+              channel: 'chat',
+              ...('attachment' in t && t.attachment ? { attachmentMeta: t.attachment } : {}),
+            })),
+          });
         }
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {

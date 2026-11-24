@@ -246,8 +246,9 @@ export class BackgroundMemoryCoordinator {
     // Step 1: Persist authoritative L0 ExperienceRecords idempotently
     const newExperiences: ExperienceRecord[] = [];
     for (const turn of input.turns) {
-      const text = turn.content.trim();
+      const text = typeof turn.content === 'string' ? turn.content.trim() : '';
       if (!text && !turn.attachmentMeta) continue;
+      if (turn.role !== 'user' && turn.role !== 'assistant' && turn.role !== 'event') continue;
       const occurredAt = turn.occurredAt ?? nowIso;
       const deterministicId = turn.id
         ? createDeterministicId('message', `${input.sessionId}:${turn.id}:${turn.role}`)

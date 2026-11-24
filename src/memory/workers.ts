@@ -1,3 +1,4 @@
+import { ThinkingLevel } from '@google/genai';
 import {
   MEMORY_CATEGORIES,
   MEMORY_RECORD_TYPES,
@@ -237,18 +238,24 @@ export async function invokeBackgroundStructuredWorker(
   const router = options.router ?? globalChatRouter;
   const tiers = options.tiers ?? CHAT_TIER_MODELS;
   const apiKey = requireMiruoApiKey('Background memory engine requires GEMINI_API_KEY.');
-  const ai = createServerGenAIClient(apiKey);
+  const ai = createServerGenAIClient(apiKey, 'v1beta');
   const estimatedTokens = estimateTextTokens(`${request.systemInstruction}\n${request.userPrompt}`);
   const discoveredModels = await discoverGenerateContentModels(apiKey);
-  const candidates = buildOrderedChatModelCandidates({
+  const discoveredSet = new Set(discoveredModels.map((m) => m.replace(/^models\//, '').trim()));
+  const rawCandidates = buildOrderedChatModelCandidates({
     router,
     tiers,
     discoveredModels,
     estimatedTokens,
   });
+  const candidates =
+    discoveredSet.size > 0
+      ? rawCandidates.filter((c) => discoveredSet.has(c.apiModel.replace(/^models\//, '').trim()))
+      : rawCandidates;
 
+  const selectedCandidates = candidates.length > 0 ? candidates : rawCandidates;
   let lastErr: unknown = null;
-  for (const candidate of candidates) {
+  for (const candidate of selectedCandidates) {
     router.recordRequest(candidate.id, estimatedTokens);
     try {
       const response = await ai.models.generateContent({
@@ -259,7 +266,10 @@ export async function invokeBackgroundStructuredWorker(
           responseMimeType: 'application/json',
           temperature: 0.15,
           maxOutputTokens: request.maxOutputTokens ?? 2048,
-          abortSignal: AbortSignal.timeout(request.timeoutMs ?? 12_000),
+          abortSignal: AbortSignal.timeout(request.timeoutMs ?? 8_000),
+          ...(candidate.supportsThinkingConfig
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
       });
       const text = response.text ?? '';
@@ -269,7 +279,13 @@ export async function invokeBackgroundStructuredWorker(
       return extractJsonFromModelText(text);
     } catch (err) {
       lastErr = err;
-      const cooldownMs = String(err).includes('404') ? 10 * 60_000 : 60_000;
+      const errText = String(err);
+      const cooldownMs =
+        errText.includes('404') ||
+        errText.includes('NOT_FOUND') ||
+        errText.includes('no longer available')
+          ? 30 * 60_000
+          : 60_000;
       router.markErrorCooldown(candidate.id, cooldownMs);
     }
   }

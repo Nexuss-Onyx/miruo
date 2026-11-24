@@ -15,6 +15,7 @@ import {
   pcm16Base64ToFloat32,
 } from '../../lucy-ai/src/lib/audio';
 import { mapRmsToVoiceEnergy } from '../../lucy-ai/src/lib/orbMath';
+import type { MemoryStoreSnapshot } from '../memory/store';
 import type { MicStatus } from './useVoiceListener';
 
 export type LiveSessionState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking';
@@ -45,6 +46,7 @@ interface LiveTokenPayload {
 
 interface UseLiveStreamOptions {
   onTurnMessage?: (role: 'user' | 'assistant', content: string) => void;
+  onMemorySync?: (snapshot: MemoryStoreSnapshot) => void;
 }
 
 function createAudioContextWithFallback(preferredSampleRate: number): AudioContext {
@@ -55,7 +57,7 @@ function createAudioContextWithFallback(preferredSampleRate: number): AudioConte
   }
 }
 
-export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
+export function useLiveStream({ onTurnMessage, onMemorySync }: UseLiveStreamOptions = {}) {
   const [liveState, setLiveState] = useState<LiveSessionState>('idle');
   const [micStatus, setMicStatus] = useState<MicStatus>('idle');
   const [isConnected, setIsConnected] = useState(false);
@@ -69,6 +71,8 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
 
   const onTurnMessageRef = useRef(onTurnMessage);
   onTurnMessageRef.current = onTurnMessage;
+  const onMemorySyncRef = useRef(onMemorySync);
+  onMemorySyncRef.current = onMemorySync;
 
   const wsRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<Session | null>(null);
@@ -83,6 +87,8 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   const receivedAnyServerMessageRef = useRef<boolean>(false);
   const lastPendingTextRef = useRef<string | null>(null);
   const contextSummaryRef = useRef<string>('');
+  const sessionIdRef = useRef<string>('default_stream');
+  const memorySnapshotRef = useRef<MemoryStoreSnapshot | undefined>(undefined);
   const failedModelsRef = useRef<Set<string>>(new Set());
   const failoverInProgressRef = useRef<boolean>(false);
   const failoverCountRef = useRef<number>(0);
@@ -481,6 +487,8 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
               type: 'start',
               cycleStep: opts.cycleStep,
               contextSummary: opts.contextSummary,
+              sessionId: sessionIdRef.current,
+              ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
             }),
           );
         };
@@ -520,6 +528,8 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
                   type: 'text',
                   text: queued,
                   contextSummary: contextSummaryRef.current,
+                  sessionId: sessionIdRef.current,
+                  ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
                 }),
               );
             } else if (micOk && !isMutedRef.current) {
@@ -565,6 +575,10 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
             if (activeSourcesRef.current.size === 0) {
               setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
             }
+          } else if (msgType === 'memory_sync' && data.memorySnapshot) {
+            const syncedSnapshot = data.memorySnapshot as MemoryStoreSnapshot;
+            memorySnapshotRef.current = syncedSnapshot;
+            onMemorySyncRef.current?.(syncedSnapshot);
           } else if (msgType === 'interrupted') {
             stopPlayback();
             flushAssistantTranscript();
@@ -678,6 +692,9 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
               cycleStep: attempt === 0 ? opts.cycleStep : 0,
               contextSummary: opts.contextSummary,
               excludeModels: Array.from(failedModelsRef.current),
+              sessionId: sessionIdRef.current,
+              ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
+              ...(opts.replayText ? { queryText: opts.replayText } : {}),
             }),
           });
           if (!res.ok) {
@@ -1020,6 +1037,8 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
         initialText?: string;
         cycleStep?: number;
         contextSummary?: string;
+        sessionId?: string;
+        memorySnapshot?: MemoryStoreSnapshot;
       } = { withMic: true },
     ) => {
       ensureOutputAudioContext();
@@ -1027,6 +1046,12 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       pendingTextRef.current = options.initialText ?? null;
       withMicDesiredRef.current = options.withMic ?? true;
       contextSummaryRef.current = options.contextSummary ?? '';
+      if (options.sessionId) {
+        sessionIdRef.current = options.sessionId;
+      }
+      if (options.memorySnapshot) {
+        memorySnapshotRef.current = options.memorySnapshot;
+      }
       const requestedStep = options.cycleStep ?? cycleStepRef.current;
       setLiveError(null);
       setLiveState('connecting');
@@ -1042,7 +1067,11 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
   );
 
   const sendTextPrompt = useCallback(
-    async (text: string, contextSummary?: string) => {
+    async (
+      text: string,
+      contextSummary?: string,
+      memoryContext?: { sessionId?: string; memorySnapshot?: MemoryStoreSnapshot },
+    ) => {
       const trimmed = text.trim();
       if (!trimmed) return;
 
@@ -1054,6 +1083,12 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
       onTurnMessageRef.current?.('user', trimmed);
       if (typeof contextSummary === 'string') {
         contextSummaryRef.current = contextSummary;
+      }
+      if (memoryContext?.sessionId) {
+        sessionIdRef.current = memoryContext.sessionId;
+      }
+      if (memoryContext?.memorySnapshot) {
+        memorySnapshotRef.current = memoryContext.memorySnapshot;
       }
 
       const ws = wsRef.current;
@@ -1067,6 +1102,8 @@ export function useLiveStream({ onTurnMessage }: UseLiveStreamOptions = {}) {
             type: 'text',
             text: trimmed,
             contextSummary: contextSummaryRef.current,
+            sessionId: sessionIdRef.current,
+            ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
           }),
         );
         return;
