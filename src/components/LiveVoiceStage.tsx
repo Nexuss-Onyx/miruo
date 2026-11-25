@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Keyboard, Mic, MicOff, Puzzle, X } from 'lucide-react';
+import { ExternalLink, Keyboard, Mic, MicOff, Square, X } from 'lucide-react';
 import type { LiveSessionState } from '../hooks/useLiveStream';
 import type { MicStatus } from '../hooks/useVoiceListener';
 import { computeWaveformBars } from '../utils/waveform';
@@ -15,11 +15,9 @@ interface LiveVoiceStageProps {
   errorMessage?: string | null;
   toolStatus?: string | null;
   pendingAuthUrl?: string | null;
-  enabledConnectorsCount?: number;
   compact?: boolean;
   onShowKeyboard: () => void;
   onToggleMic?: () => void;
-  onOpenConnectors?: () => void;
   onDismissAuthUrl?: () => void;
   onStopLive: () => void;
 }
@@ -48,11 +46,9 @@ export function LiveVoiceStage({
   errorMessage = null,
   toolStatus = null,
   pendingAuthUrl = null,
-  enabledConnectorsCount = 0,
   compact = false,
   onShowKeyboard,
   onToggleMic,
-  onOpenConnectors,
   onDismissAuthUrl,
   onStopLive,
 }: LiveVoiceStageProps) {
@@ -243,9 +239,9 @@ export function LiveVoiceStage({
         </div>
       )}
 
-      {/* Voice-only controls: Mic mute/unmute, Keyboard, Stop Live, and Connectors */}
+      {/* Voice-only controls: small Mute (left), prominent Keyboard (center), small Stop (right) */}
       {!compact && (
-        <div className="mt-3 flex items-center justify-center gap-3.5 sm:mt-5">
+        <div className="mt-4 flex items-center justify-center gap-4 sm:mt-5">
           {onToggleMic && (
             <button
               type="button"
@@ -256,7 +252,7 @@ export function LiveVoiceStage({
               className={`relative inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors after:absolute after:-inset-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 ${
                 isMuted
                   ? 'border-zinc-950/35 bg-zinc-950 text-white hover:bg-zinc-800 dark:border-white/40 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200'
-                  : 'border-zinc-950/20 bg-zinc-950/[0.06] text-zinc-700 hover:bg-zinc-950/[0.12] hover:text-zinc-950 dark:border-white/15 dark:bg-white/[0.07] dark:text-zinc-400 dark:hover:bg-white/[0.14] dark:hover:text-white'
+                  : 'border-zinc-950/15 bg-zinc-950/[0.05] text-zinc-700 hover:bg-zinc-950/[0.12] hover:text-zinc-950 dark:border-white/15 dark:bg-white/[0.06] dark:text-zinc-400 dark:hover:bg-white/[0.14] dark:hover:text-white'
               }`}
             >
               {isMuted ? (
@@ -272,9 +268,9 @@ export function LiveVoiceStage({
             onClick={onShowKeyboard}
             aria-label="Open keyboard"
             title="Keyboard"
-            className="relative inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-950/20 bg-zinc-950/[0.06] text-zinc-700 transition-colors after:absolute after:-inset-1.5 hover:bg-zinc-950/[0.12] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:border-white/15 dark:bg-white/[0.07] dark:text-zinc-400 dark:hover:bg-white/[0.14] dark:hover:text-white"
+            className="chrome-button-primary inline-flex h-[52px] w-[52px] items-center justify-center rounded-full shadow-[0_10px_28px_-8px_rgba(9,9,11,0.35)] transition-transform duration-150 hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:shadow-[0_10px_30px_-8px_rgba(255,255,255,0.28)] dark:focus-visible:ring-zinc-400"
           >
-            <Keyboard className="h-3.5 w-3.5" strokeWidth={1.85} />
+            <Keyboard className="h-[21px] w-[21px]" strokeWidth={1.9} />
           </button>
 
           <button
@@ -282,28 +278,10 @@ export function LiveVoiceStage({
             onClick={onStopLive}
             aria-label="Stop live voice"
             title="End live voice"
-            className="inline-flex h-11 w-11 items-center justify-center rounded-full border-[2.5px] border-[#d97706] bg-transparent transition-transform duration-150 hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d97706]/60 dark:border-[#f59e0b] dark:focus-visible:ring-[#f59e0b]/60"
+            className="relative inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-950/15 bg-zinc-950/[0.05] text-zinc-700 transition-colors after:absolute after:-inset-1.5 hover:bg-zinc-950/[0.12] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:border-white/15 dark:bg-white/[0.06] dark:text-zinc-400 dark:hover:bg-white/[0.14] dark:hover:text-white"
           >
-            <span className="h-3.5 w-3.5 rounded-[3px] bg-[#d97706] dark:bg-[#f59e0b]" aria-hidden="true" />
+            <Square className="h-3 w-3 fill-current" strokeWidth={1.8} />
           </button>
-
-          {onOpenConnectors && (
-            <button
-              type="button"
-              onClick={onOpenConnectors}
-              aria-label="Connectors"
-              title="Connectors"
-              className="relative inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-950/20 bg-zinc-950/[0.06] text-zinc-700 transition-colors after:absolute after:-inset-1.5 hover:bg-zinc-950/[0.12] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:border-white/15 dark:bg-white/[0.07] dark:text-zinc-400 dark:hover:bg-white/[0.14] dark:hover:text-white"
-            >
-              <Puzzle className="h-3.5 w-3.5" strokeWidth={1.85} />
-              {enabledConnectorsCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-zinc-950 dark:bg-white"
-                />
-              )}
-            </button>
-          )}
         </div>
       )}
     </div>

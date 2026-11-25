@@ -957,11 +957,9 @@ export default function App() {
                     errorMessage={liveError}
                     toolStatus={liveToolStatus}
                     pendingAuthUrl={pendingAuthUrl}
-                    enabledConnectorsCount={enabledConnectors.length}
                     compact={liveSurface === 'keyboard'}
                     onShowKeyboard={() => setLiveSurface('keyboard')}
                     onToggleMic={toggleMic}
-                    onOpenConnectors={handleOpenConnectors}
                     onDismissAuthUrl={clearPendingAuthUrl}
                     onStopLive={handleExitLive}
                   />
@@ -976,8 +974,6 @@ export default function App() {
                         isStreaming={isStreaming}
                         attachment={attachment}
                         onAttach={setAttachment}
-                        onOpenConnectors={handleOpenConnectors}
-                        enabledConnectorsCount={enabledConnectors.length}
                         onFocusStateChange={setIsComposerFocused}
                         showLiveTrigger={false}
                         isLiveMode
