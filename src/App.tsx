@@ -6,7 +6,6 @@ import {
   Contrast,
   Copy,
   Ear,
-  Mic,
   Pause,
   RotateCcw,
   Search,
@@ -15,6 +14,7 @@ import {
 import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
 import { MiniChairPresence } from './components/MiniChairPresence';
 import { PlayVoiceIcon } from './components/PlayVoiceIcon';
+import { MicVoiceIcon } from './components/MicVoiceIcon';
 import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
@@ -960,30 +960,30 @@ export default function App() {
         <div className="relative flex h-full w-full flex-1 items-center justify-center overflow-hidden">
           <MiniChairPresence fullScreen />
 
-          {/* Minimal X close button — top-right */}
-          <button
-            type="button"
-            onClick={() => setShow3DChair(false)}
-            aria-label="Close 3D view"
-            className="absolute right-4 top-4 z-30 inline-flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 backdrop-blur-sm transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
-          >
-            <X size={18} strokeWidth={2} />
-          </button>
-
-          {/* Center-aligned voice record icon — top center */}
-          <button
-            type="button"
-            onClick={handleListenPrimaryAction}
-            disabled={listenManager.recorderState === 'stopping'}
-            aria-label={isListenActivelyRecording ? 'Recording in progress' : 'Voice record'}
-            className={`absolute left-1/2 top-4 z-30 inline-flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full backdrop-blur-sm transition-all ${
-              isListenActivelyRecording
-                ? 'animate-pulse text-red-500 dark:text-red-400'
-                : 'text-zinc-400 hover:bg-zinc-950/[0.08] hover:text-zinc-600 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
-            }`}
-          >
-            <Mic size={18} strokeWidth={2} />
-          </button>
+          {/* Voice record icon + X close — top-right group */}
+          <div className="absolute right-4 top-4 z-30 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleListenPrimaryAction}
+              disabled={listenManager.recorderState === 'stopping'}
+              aria-label={isListenActivelyRecording ? 'Recording in progress' : 'Voice record'}
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-full backdrop-blur-sm transition-all ${
+                isListenActivelyRecording
+                  ? 'animate-pulse text-red-500 dark:text-red-400'
+                  : 'text-zinc-400 hover:bg-zinc-950/[0.08] hover:text-zinc-600 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
+              }`}
+            >
+              <MicVoiceIcon className="h-[18px] w-[18px]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShow3DChair(false)}
+              aria-label="Close 3D view"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 backdrop-blur-sm transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
+            >
+              <X size={18} strokeWidth={2} />
+            </button>
+          </div>
 
           {/* Prominent Play + small Voice Listen control & machined category pills below the 3D scene */}
           <div className="pointer-events-none fixed inset-x-0 top-[55%] z-20 flex flex-col items-center gap-6 px-4">
