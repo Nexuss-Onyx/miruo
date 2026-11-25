@@ -27,6 +27,13 @@ import {
   buildPersonalUnderstandingContext,
   type BuiltPersonalUnderstandingContext,
 } from '../pue/contextBuilder.js';
+import {
+  buildListenRetrievalContext,
+  isValidListenTransportSnapshot,
+  type BuiltListenRetrievalContext,
+  type ListenMemoryTransportSnapshot,
+} from '../listen/contextAdapter.js';
+import type { ListenSourceCitation } from '../listen/search.js';
 
 export interface ConversationTurnInput {
   id?: string;
@@ -81,6 +88,10 @@ export interface PackContextOptions {
   personalUnderstandingContext?: UnderstandingContext;
   personalUnderstandingGuidance?: string;
   maxPersonalUnderstandingTokens?: number;
+  listenSnapshot?: ListenMemoryTransportSnapshot | null;
+  pinnedListenSessionId?: string | null;
+  maxListenTokens?: number;
+  clientTimeZone?: string;
   nowIso?: string;
 }
 
@@ -99,6 +110,15 @@ export interface PackedInferenceContext {
   deduplicatedRecordIds: string[];
   providerTokenCount: number | null;
   cachedTokenCount: number;
+  listenCitations?: ListenSourceCitation[];
+  listenRetrievalSummary?: {
+    pinnedSessionId: string | null;
+    scopeUsed: BuiltListenRetrievalContext['scopeUsed'];
+    stage1SessionIds: string[];
+    stage2ChunkIds: string[];
+    stage2PassageIds: string[];
+    tokenEstimate: number;
+  };
 }
 
 const ATTACHMENT_TOKEN_EQUIVALENT = 384;
@@ -280,6 +300,7 @@ function composeSystemInstruction(
   channelMode: 'chat' | 'live',
   workspaceBlock: string,
   personalUnderstandingBlock: string = '',
+  listenContextBlock: string = '',
 ): string {
   const sections = [baseSystemInstruction.trim()];
   if (channelMode === 'live') {
@@ -298,6 +319,10 @@ function composeSystemInstruction(
 
   if (personalUnderstandingBlock.trim()) {
     sections.push(personalUnderstandingBlock.trim());
+  }
+
+  if (listenContextBlock.trim()) {
+    sections.push(listenContextBlock.trim());
   }
 
   return sections.filter(Boolean).join('\n\n');
@@ -374,10 +399,55 @@ export function packInferenceContext(
     Math.min(pueMaxTokens, Math.max(0, ceilingAfterSystemAndOutput - recentPacked.usedTokens)),
   );
 
+  // Assemble optional progressive Layer L4 Listen Session retrieval block
+  const defaultListenCap =
+    options.pinnedListenSessionId || deepRecallExpanded
+      ? channelMode === 'live'
+        ? 3_200
+        : 6_500
+      : channelMode === 'live'
+        ? 1_400
+        : 2_800;
+  let listenMaxTokens =
+    typeof options.maxListenTokens === 'number' && Number.isFinite(options.maxListenTokens)
+      ? Math.max(0, Math.trunc(options.maxListenTokens))
+      : defaultListenCap;
+
+  const buildListen = (budget: number): BuiltListenRetrievalContext =>
+    isValidListenTransportSnapshot(options.listenSnapshot)
+      ? buildListenRetrievalContext(options.listenSnapshot, {
+          queryText: inferredQueryText,
+          pinnedSessionId: options.pinnedListenSessionId,
+          maxTokens: budget,
+          channelMode,
+          nowIso,
+          timeZone: options.clientTimeZone,
+        })
+      : {
+          contextBlock: '',
+          tokenEstimate: 0,
+          citations: [],
+          stage1SessionIds: [],
+          stage2ChunkIds: [],
+          stage2PassageIds: [],
+          pinnedSessionId: options.pinnedListenSessionId ?? null,
+          scopeUsed: 'none',
+        };
+
+  let listenBuilt = buildListen(
+    Math.min(
+      listenMaxTokens,
+      Math.max(0, ceilingAfterSystemAndOutput - recentPacked.usedTokens - pueBuilt.tokenEstimate),
+    ),
+  );
+
   // Assemble Components A, B, C under slot budgets (shedding proportionally if ceiling is tight)
   const remainingForWmw = Math.max(
     0,
-    ceilingAfterSystemAndOutput - recentPacked.usedTokens - pueBuilt.tokenEstimate,
+    ceilingAfterSystemAndOutput -
+      recentPacked.usedTokens -
+      pueBuilt.tokenEstimate -
+      listenBuilt.tokenEstimate,
   );
   const coreBudget = Math.min(policy.slots.coreMemory, Math.floor(remainingForWmw * 0.4));
   const manifestBudget = Math.min(policy.slots.navigationManifest, Math.floor(remainingForWmw * 0.25));
@@ -414,6 +484,7 @@ export function packInferenceContext(
   const fixedNonD =
     baseSystemTokens +
     pueBuilt.tokenEstimate +
+    listenBuilt.tokenEstimate +
     coreMemory.tokenEstimate +
     navigationManifest.tokenEstimate +
     sessionMemory.tokenEstimate +
@@ -452,12 +523,14 @@ export function packInferenceContext(
     channelMode,
     workspaceBlock,
     pueBuilt.text,
+    listenBuilt.contextBlock,
   );
 
   const computeTotalTokens = (
     sysInstr: string,
     turnsTokens: number,
     pueTokens: number,
+    listenTokens: number,
   ): { total: number; breakdown: ContextBudgetSlots } => {
     const sysOnly = baseSystemTokens;
     const coreT = workspace.coreMemory.tokenEstimate;
@@ -465,11 +538,11 @@ export function packInferenceContext(
     const sessT = workspace.sessionMemory.tokenEstimate;
     const retT = workspace.retrievedPayload.tokenEstimate;
     const formattedSysTokens = estimateCalibratedTokens(sysInstr);
-    // Use whichever is higher between formatted system instruction and sum of base + WMW + PUE tokens,
+    // Use whichever is higher between formatted system instruction and sum of base + WMW + PUE + Listen tokens,
     // ensuring accounting never undercounts formatted text overhead.
     const effectiveInputWmwPlusSys = Math.max(
       formattedSysTokens,
-      sysOnly + pueTokens + coreT + manT + sessT + retT,
+      sysOnly + pueTokens + listenTokens + coreT + manT + sessT + retT,
     );
     const total = effectiveInputWmwPlusSys + turnsTokens + outputReserve;
     return {
@@ -480,7 +553,7 @@ export function packInferenceContext(
         navigationManifest: manT,
         sessionMemory: sessT,
         recentConversation: turnsTokens,
-        retrievedMemories: retT + pueTokens,
+        retrievedMemories: retT + pueTokens + listenTokens,
         outputReservation: outputReserve,
       },
     };
@@ -490,6 +563,7 @@ export function packInferenceContext(
     fullSystemInstruction,
     recentPacked.usedTokens,
     pueBuilt.tokenEstimate,
+    listenBuilt.tokenEstimate,
   );
   const droppedRecordIds = [...assembledD.droppedRecordIds];
 
@@ -510,6 +584,9 @@ export function packInferenceContext(
         if (!droppedRecordIds.includes(droppedId)) droppedRecordIds.push(droppedId);
       }
       workspace = { ...workspace, retrievedPayload: assembledD.payload };
+    } else if (listenBuilt.tokenEstimate > 0) {
+      listenMaxTokens = Math.max(0, listenBuilt.tokenEstimate - excess - 32);
+      listenBuilt = buildListen(listenMaxTokens);
     } else if (pueBuilt.tokenEstimate > 0) {
       pueMaxTokens = Math.max(0, pueBuilt.tokenEstimate - excess - 16);
       pueBuilt = buildPue(pueMaxTokens);
@@ -537,16 +614,17 @@ export function packInferenceContext(
       const nextTurnBudget = Math.max(32, recentPacked.usedTokens - excess);
       recentPacked = packRecentConversationTurns(options.recentTurns, nextTurnBudget);
     } else {
-      // Absolute last resort: drop formatted workspace/PUE blocks and clip base system prompt if it alone breaches ceiling
+      // Absolute last resort: drop formatted workspace/PUE/Listen blocks and clip base system prompt if it alone breaches ceiling
       workspaceBlock = '';
       pueBuilt = buildPue(0);
+      listenBuilt = buildListen(0);
       const maxSysAllowed = Math.max(
         32,
         policy.hardCeilingTokens - recentPacked.usedTokens - outputReserve,
       );
       const clippedBase = truncateContentToTokens(options.baseSystemInstruction, maxSysAllowed);
       fullSystemInstruction = clippedBase;
-      measured = computeTotalTokens(fullSystemInstruction, recentPacked.usedTokens, 0);
+      measured = computeTotalTokens(fullSystemInstruction, recentPacked.usedTokens, 0, 0);
       if (measured.total > policy.hardCeilingTokens) {
         measured = {
           ...measured,
@@ -566,11 +644,13 @@ export function packInferenceContext(
       channelMode,
       workspaceBlock,
       pueBuilt.text,
+      listenBuilt.contextBlock,
     );
     measured = computeTotalTokens(
       fullSystemInstruction,
       recentPacked.usedTokens,
       pueBuilt.tokenEstimate,
+      listenBuilt.tokenEstimate,
     );
   }
 
@@ -597,6 +677,15 @@ export function packInferenceContext(
     ),
     providerTokenCount: null,
     cachedTokenCount: cachedTokens,
+    listenCitations: listenBuilt.citations,
+    listenRetrievalSummary: {
+      pinnedSessionId: listenBuilt.pinnedSessionId,
+      scopeUsed: listenBuilt.scopeUsed,
+      stage1SessionIds: listenBuilt.stage1SessionIds,
+      stage2ChunkIds: listenBuilt.stage2ChunkIds,
+      stage2PassageIds: listenBuilt.stage2PassageIds,
+      tokenEstimate: listenBuilt.tokenEstimate,
+    },
   };
 }
 

@@ -53,6 +53,8 @@ import {
   V2SnapshotMemoryEvidenceProvider,
   type V2CompletedMemoryEvent,
 } from '../pue/v2Adapters.js';
+import type { ListenMemoryTransportSnapshot } from '../listen/contextAdapter.js';
+import type { ListenSourceCitation } from '../listen/search.js';
 
 export interface ServerTurnIncomingMessage {
   id?: string;
@@ -75,6 +77,8 @@ export interface PrepareServerTurnInput {
   contextSummary?: string;
   memorySnapshot?: MemoryStoreSnapshot | null;
   pueSnapshot?: PueRepositorySnapshot | null;
+  listenSnapshot?: ListenMemoryTransportSnapshot | null;
+  pinnedListenSessionId?: string | null;
   queryText?: string;
   deepRecall?: boolean;
   countTokensHook?: ProviderCountTokensHook;
@@ -92,6 +96,7 @@ export interface PrepareServerTurnOutput {
   pueSnapshot: PueRepositorySnapshot;
   pueContext: UnderstandingContext;
   pueProfileDeleted: boolean;
+  listenCitations: ListenSourceCitation[];
   controller: MemoryController;
   coordinator: BackgroundMemoryCoordinator;
 }
@@ -621,6 +626,11 @@ export async function prepareServerTurnContext(
           ...(pueGuidance ? { personalUnderstandingGuidance: pueGuidance } : {}),
         }
       : {}),
+    ...(input.listenSnapshot ? { listenSnapshot: input.listenSnapshot } : {}),
+    ...(input.pinnedListenSessionId !== undefined
+      ? { pinnedListenSessionId: input.pinnedListenSessionId }
+      : {}),
+    ...(input.clientTimeZone ? { clientTimeZone: input.clientTimeZone } : {}),
     nowIso,
   });
 
@@ -638,6 +648,11 @@ export async function prepareServerTurnContext(
             ...(pueGuidance ? { personalUnderstandingGuidance: pueGuidance } : {}),
           }
         : {}),
+      ...(input.listenSnapshot ? { listenSnapshot: input.listenSnapshot } : {}),
+      ...(input.pinnedListenSessionId !== undefined
+        ? { pinnedListenSessionId: input.pinnedListenSessionId }
+        : {}),
+      ...(input.clientTimeZone ? { clientTimeZone: input.clientTimeZone } : {}),
       nowIso,
       model: input.model,
       countTokensHook: input.countTokensHook,
@@ -699,6 +714,7 @@ export async function prepareServerTurnContext(
     pueSnapshot: safeReadCompactPueSnapshot(runtime.pueRepo, pueUserId),
     pueContext,
     pueProfileDeleted,
+    listenCitations: packed.listenCitations ?? [],
     controller: runtime.controller,
     coordinator: runtime.coordinator,
   };

@@ -58,6 +58,8 @@ import {
   runServerMemorySync,
   type ServerTurnIncomingMessage,
 } from './src/memory/serverMemory.js';
+import type { ListenMemoryTransportSnapshot } from './src/listen/contextAdapter.js';
+import type { ListenSourceCitation } from './src/listen/search.js';
 import type { MemoryStoreSnapshot } from './src/memory/store.js';
 import type { PueRepositorySnapshot } from './src/pue/transport.js';
 import {
@@ -87,6 +89,8 @@ interface StartSessionPayload {
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  listenSnapshot?: ListenMemoryTransportSnapshot;
+  pinnedListenSessionId?: string | null;
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
@@ -102,6 +106,8 @@ interface CycleModelPayload {
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  listenSnapshot?: ListenMemoryTransportSnapshot;
+  pinnedListenSessionId?: string | null;
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
@@ -122,6 +128,8 @@ interface TextPayload {
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  listenSnapshot?: ListenMemoryTransportSnapshot;
+  pinnedListenSessionId?: string | null;
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
@@ -505,6 +513,9 @@ async function createServer() {
     let lastSessionId = 'default_stream';
     let lastMemorySnapshot: MemoryStoreSnapshot | undefined;
     let lastPueSnapshot: PueRepositorySnapshot | undefined;
+    let lastListenSnapshot: ListenMemoryTransportSnapshot | undefined;
+    let lastPinnedListenSessionId: string | null = null;
+    let lastListenCitations: ListenSourceCitation[] = [];
     let lastUserId = 'miruo-default-user';
     let lastEnabledToolkits: string[] = [];
     let lastClientOrigin = resolveCallbackOrigin(undefined);
@@ -523,6 +534,8 @@ async function createServer() {
       sessionId?: string;
       memorySnapshot?: MemoryStoreSnapshot;
       pueSnapshot?: PueRepositorySnapshot;
+      listenSnapshot?: ListenMemoryTransportSnapshot;
+      pinnedListenSessionId?: string | null;
       userId?: string;
       enabledToolkits?: string[];
       clientOrigin?: string;
@@ -543,6 +556,19 @@ async function createServer() {
       }
       if (payload.pueSnapshot && payload.pueSnapshot.schemaVersion === 1) {
         lastPueSnapshot = payload.pueSnapshot;
+      }
+      if (
+        payload.listenSnapshot &&
+        payload.listenSnapshot.schemaVersion === 1 &&
+        Array.isArray(payload.listenSnapshot.sessions)
+      ) {
+        lastListenSnapshot = payload.listenSnapshot;
+      }
+      if (payload.pinnedListenSessionId !== undefined) {
+        lastPinnedListenSessionId =
+          typeof payload.pinnedListenSessionId === 'string' && payload.pinnedListenSessionId.trim()
+            ? payload.pinnedListenSessionId.trim()
+            : null;
       }
       const normalizedUser = normalizeUserId(payload.userId);
       if (normalizedUser) {
@@ -686,6 +712,8 @@ async function createServer() {
         contextSummary,
         memorySnapshot: lastMemorySnapshot,
         pueSnapshot: lastPueSnapshot,
+        listenSnapshot: lastListenSnapshot,
+        pinnedListenSessionId: lastPinnedListenSessionId,
         ...(lastClientNowIso ? { clientNowIso: lastClientNowIso } : {}),
         ...(lastClientTimeZone ? { clientTimeZone: lastClientTimeZone } : {}),
         ...(replayText ? { queryText: replayText } : {}),
@@ -696,6 +724,13 @@ async function createServer() {
       lastSessionId = prepared.sessionId;
       lastMemorySnapshot = prepared.snapshot;
       lastPueSnapshot = prepared.pueSnapshot;
+      lastListenCitations = prepared.listenCitations;
+      if (lastListenCitations.length > 0) {
+        sendSafe(clientWs, {
+          type: 'listen_citations',
+          citations: lastListenCitations,
+        });
+      }
       const systemInstruction = prepared.packed.systemInstruction;
       const liveTools = activeAgentSession?.tools ?? [];
       const allowedToolNames = new Set(
@@ -1018,7 +1053,10 @@ async function createServer() {
 
         const startOp = (async () => {
           await connectWithFailover(400, new Set(), null, cycleStep, lastContextSummary);
-          sendSafe(clientWs, { type: 'ready' });
+          sendSafe(clientWs, {
+            type: 'ready',
+            listenCitations: lastListenCitations,
+          });
         })();
         sessionPromise = startOp;
         try {

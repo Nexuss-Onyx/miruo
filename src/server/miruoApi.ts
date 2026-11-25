@@ -28,6 +28,8 @@ import {
   type ServerPueCorrectionActionPayload,
 } from '../memory/serverMemory.js';
 import type { MemoryStoreSnapshot } from '../memory/store.js';
+import type { ListenMemoryTransportSnapshot } from '../listen/contextAdapter.js';
+import type { ListenSourceCitation } from '../listen/search.js';
 import { UserCorrectionError } from '../pue/correctionService.js';
 import type { PueRepositorySnapshot } from '../pue/transport.js';
 import {
@@ -59,6 +61,8 @@ export interface ChatRequestBody {
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  listenSnapshot?: ListenMemoryTransportSnapshot;
+  pinnedListenSessionId?: string | null;
   deepRecall?: boolean;
   userId?: unknown;
   enabledToolkits?: unknown;
@@ -80,6 +84,8 @@ export interface LiveTokenRequestBody {
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  listenSnapshot?: ListenMemoryTransportSnapshot;
+  pinnedListenSessionId?: string | null;
   queryText?: string;
   messages?: IncomingMessage[];
   userId?: unknown;
@@ -146,6 +152,7 @@ export interface LiveTokenResponse {
   activeToolkits?: string[];
   supportsNonBlockingTools?: boolean;
   requiresClientConfig?: boolean;
+  listenCitations?: ListenSourceCitation[];
   clientConfig?: {
     responseModalities: ['AUDIO'];
     speechConfig: {
@@ -641,7 +648,7 @@ export async function createChatSseStream(
     ? `${loadMiruoPersonaPrompt()}\n\n${connectorSection}`
     : loadMiruoPersonaPrompt();
 
-  const { sessionId, packed, pueSnapshot, pueProfileDeleted } = await prepareServerTurnContext({
+  const { sessionId, packed, pueSnapshot, pueProfileDeleted, listenCitations } = await prepareServerTurnContext({
     sessionId: body.sessionId,
     channelMode: 'chat',
     baseSystemInstruction: basePersona,
@@ -649,6 +656,8 @@ export async function createChatSseStream(
     contextSummary: body.contextSummary,
     memorySnapshot: body.memorySnapshot,
     pueSnapshot: body.pueSnapshot,
+    listenSnapshot: body.listenSnapshot,
+    pinnedListenSessionId: body.pinnedListenSessionId,
     deepRecall: body.deepRecall,
     ...(typeof body.clientNowIso === 'string' ? { clientNowIso: body.clientNowIso } : {}),
     ...(typeof body.clientTimeZone === 'string' ? { clientTimeZone: body.clientTimeZone } : {}),
@@ -825,6 +834,7 @@ export async function createChatSseStream(
                 memorySnapshot: updatedSnapshot,
                 pueSnapshot,
                 pueProfileDeleted,
+                listenCitations,
                 traceId,
               })}\n\n`,
             ),
@@ -1046,6 +1056,7 @@ export async function createChatSseStream(
                     memorySnapshot: updatedSnapshot,
                     pueSnapshot,
                     pueProfileDeleted,
+                    listenCitations,
                     traceId,
                   })}\n\n`,
                 ),
@@ -1077,6 +1088,7 @@ export async function createChatSseStream(
                 done: true,
                 pueSnapshot,
                 pueProfileDeleted,
+                listenCitations,
                 traceId,
               })}\n\n`,
             ),
@@ -1363,7 +1375,7 @@ export async function createMiruoLiveToken(
     ? `${loadMiruoPersonaPrompt()}\n\n${connectorSection}`
     : loadMiruoPersonaPrompt();
 
-  const { packed } = await prepareServerTurnContext({
+  const { packed, listenCitations } = await prepareServerTurnContext({
     sessionId: body.sessionId,
     userId: composioUserId,
     channelMode: 'live',
@@ -1372,6 +1384,8 @@ export async function createMiruoLiveToken(
     contextSummary: body.contextSummary,
     memorySnapshot: body.memorySnapshot,
     pueSnapshot: body.pueSnapshot,
+    listenSnapshot: body.listenSnapshot,
+    pinnedListenSessionId: body.pinnedListenSessionId,
     queryText: body.queryText,
     ...(typeof body.clientNowIso === 'string' ? { clientNowIso: body.clientNowIso } : {}),
     ...(typeof body.clientTimeZone === 'string' ? { clientTimeZone: body.clientTimeZone } : {}),
@@ -1441,6 +1455,7 @@ export async function createMiruoLiveToken(
         candidateCount: candidates.length,
         activeToolkits: activeConnectorList,
         supportsNonBlockingTools: Boolean(candidate.tier.supportsThinkingConfig),
+        listenCitations,
       };
     } catch (constrainedErr) {
       lastErr = constrainedErr;
@@ -1466,6 +1481,7 @@ export async function createMiruoLiveToken(
               candidateCount: candidates.length,
               activeToolkits: activeConnectorList,
               supportsNonBlockingTools: Boolean(candidate.tier.supportsThinkingConfig),
+              listenCitations,
               requiresClientConfig: true,
               clientConfig: {
                 responseModalities: ['AUDIO'],

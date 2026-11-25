@@ -29,6 +29,7 @@ import {
 import type { TierModelConfig, TieredRateAwareRouter } from '../lib/rateRouter.js';
 
 import type { UnderstandingContext } from '../pue/contracts.js';
+import type { ListenMemoryTransportSnapshot } from '../listen/contextAdapter.js';
 
 export interface CoordinatorTurnInput {
   id?: string;
@@ -52,6 +53,10 @@ export interface PrepareTurnContextInput {
   personalUnderstandingContext?: UnderstandingContext;
   personalUnderstandingGuidance?: string;
   maxPersonalUnderstandingTokens?: number;
+  listenSnapshot?: ListenMemoryTransportSnapshot | null;
+  pinnedListenSessionId?: string | null;
+  maxListenTokens?: number;
+  clientTimeZone?: string;
   nowIso?: string;
 }
 
@@ -207,6 +212,14 @@ export class BackgroundMemoryCoordinator {
       ...(typeof input.maxPersonalUnderstandingTokens === 'number'
         ? { maxPersonalUnderstandingTokens: input.maxPersonalUnderstandingTokens }
         : {}),
+      ...(input.listenSnapshot ? { listenSnapshot: input.listenSnapshot } : {}),
+      ...(input.pinnedListenSessionId !== undefined
+        ? { pinnedListenSessionId: input.pinnedListenSessionId }
+        : {}),
+      ...(typeof input.maxListenTokens === 'number'
+        ? { maxListenTokens: input.maxListenTokens }
+        : {}),
+      ...(input.clientTimeZone ? { clientTimeZone: input.clientTimeZone } : {}),
       nowIso,
     });
 

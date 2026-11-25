@@ -100,19 +100,19 @@ All post-transcription understanding—contextual chunk boundary detection, stru
 ## Phase 4 (L4) — Contextual Segmentation, Chunk Structuring & Session Synthesis
 **Goal:** Incrementally organize the chronological transcript into semantically coherent chunks while recording continues, extract structured chunk memories, and synthesize overall session memory (`LSN-08`, `LSN-09`, `LSN-10`, `LSN-18`).
 
-- [ ] **4.1 Incremental Contextual Segmenter (`src/listen/chunker.ts`, `src/listen/listenWorkers.ts`)**
+- [x] **4.1 Incremental Contextual Segmenter (`src/listen/chunker.ts`, `src/listen/listenWorkers.ts`)**
   - Buffer rolling transcript passages (with trailing context overlap) and evaluate semantic boundaries using pause gaps, speaker transitions, and `LISTEN_CONTEXT_SEGMENTER.md` via `globalChatRouter`.
   - Enforce hard upper token/duration safety caps while preventing naive fixed-word splitting that breaks mid-topic.
   - Lock completed `ContextualChunk` boundaries deterministically (`lsn_chk_*`) and link `passageIds` + `segmentIds` + `[startMs, endMs]`.
-- [ ] **4.2 Chunk Summarization & Structuring Worker (`src/listen/listenWorkers.ts`, `api/listen.ts`)**
+- [x] **4.2 Chunk Summarization & Structuring Worker (`src/listen/listenWorkers.ts`, `api/listen.ts`)**
   - Route chunk structuring through `globalChatRouter` (`CHAT_TIER_MODELS`: `gemini-3.5-flash-lite` 500 RPD → `gemini-3.1-flash-lite` 500 RPD → `gemini-2.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3-flash-preview` → `gemini-2.5-flash` → `gemini-4-hydrogen`).
   - Process completed chunks asynchronously (while recording continues on newer segments) into `StructuredChunkMemory` (Title, Summary, Key points, Topics, Entities, Facts, Decisions, Action items, Questions, Highlights, and exact `passageId`/timestamp references).
   - Preserve explicit-vs-inferred separation and retry failed chunk jobs idempotently without duplicating existing chunks.
-- [ ] **4.3 Session-Level Finalizer & Status State Machine (`src/listen/finalizer.ts`)**
+- [x] **4.3 Session-Level Finalizer & Status State Machine (`src/listen/finalizer.ts`)**
   - Compute live processing status (`recording` → `transcribing` → `structuring` → `finalizing` → `ready` or `partial`).
   - Allow immediate session finalization on Stop even if background chunk jobs are pending; mark session `partial` until pending tasks finish or let users trigger "Retry incomplete tasks" on `partial` sessions.
   - Synthesize Level 5 `ListenSession` representation (`overview`, `summary`, `mainTopics`, `decisions`, `actionItems`, `questions`, chunk references) and initial smart title (`type + topic + date`) via `globalChatRouter` (`CHAT_TIER_MODELS`).
-- [ ] **4.4 Unit Tests (`src/listen/chunking.test.ts`)**
+- [x] **4.4 Unit Tests (`src/listen/chunking.test.ts`)**
   - Verify semantic boundary detection, overlap preservation, idempotent chunk deduplication on retry, `partial` vs `ready` state transitions, and graceful degradation when LLM structuring fails.
 
 ---
@@ -120,20 +120,20 @@ All post-transcription understanding—contextual chunk boundary detection, stru
 ## Phase 5 (L5) — Search, Retrieval & Conversational Memory Integration
 **Goal:** Make all recorded sessions searchable across global, session-specific, and automatic conversational retrieval levels with verifiable source attribution (`LSN-14`, `LSN-15`, `LSN-16`, `LSN-17`).
 
-- [ ] **5.1 Hybrid Listen Search & Indexing Engine (`src/listen/search.ts`)**
+- [x] **5.1 Hybrid Listen Search & Indexing Engine (`src/listen/search.ts`)**
   - Index session titles, overviews, summaries, chunk summaries, key points, topics, entities, facts, decisions, action items, questions, and full transcripts.
   - Implement hybrid scoring combining BM25/keyword/phrase matching, temporal recency/date-range parsing (e.g., "yesterday's meeting", "last week"), and semantic/concept matching.
   - Support three explicit retrieval scopes:
     1. **Global retrieval** across all user sessions.
     2. **Session-specific retrieval** constrained to one active/selected `sessionId`.
     3. **Contextual retrieval** triggered automatically during normal Miruo turns.
-- [ ] **5.2 Progressive Context Loading & Source Attribution (`src/listen/contextAdapter.ts`, `src/memory/contextManager.ts`, `src/memory/serverMemory.ts`)**
+- [x] **5.2 Progressive Context Loading & Source Attribution (`src/listen/contextAdapter.ts`, `src/memory/contextManager.ts`, `src/memory/serverMemory.ts`)**
   - Integrate Listen retrieval into MIRUO's `185,000`-token Layer L4 context packing pipeline using progressive disclosure:
     - Stage 1: Inject compact matching session summaries & top chunk summaries first.
     - Stage 2: Expand exact matching `TranscriptPassage` excerpts + `[startMs, endMs]` timestamps only for top-ranked chunks (never dumping full multi-hour transcripts into context).
   - When the user selects/opens a session to discuss, pin that `sessionId` as the prioritized knowledge source in Chat & Live requests.
   - Attach structured attribution metadata (`sessionId`, `sessionTitle`, `chunkId`, `chunkTitle`, `passageId`, `startMs`, `endMs`, `excerpt`) so assistant replies provide clickable source citations jumping directly to the chunk and audio timestamp.
-- [ ] **5.3 Unit & Integration Tests (`src/listen/retrieval.test.ts`)**
+- [x] **5.3 Unit & Integration Tests (`src/listen/retrieval.test.ts`)**
   - Verify global vs session-scoped search, date-aware queries ("yesterday", "last week"), progressive token budgeting under 185K ceiling, and traceable source-citation payloads.
 
 ---
