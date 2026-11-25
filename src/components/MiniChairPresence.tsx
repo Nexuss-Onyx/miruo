@@ -13,8 +13,9 @@ interface MiniChairPresenceProps {
 }
 
 const COMPACT_CAMERA_POS = new THREE.Vector3(0.15, 0.72, 2.02);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.24, 1.05, 4.45);
-const TARGET_POS = new THREE.Vector3(0, 0.46, 0.02);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.30, 1.42, 6.10);
+const TARGET_POS = new THREE.Vector3(0, 0.42, 0.24);
+const FULLSCREEN_VIEW_OFFSET_Y = 0.17;
 
 function detectSoftwareWebGl(): boolean {
   const canvas = document.createElement('canvas');
@@ -72,7 +73,7 @@ export function MiniChairPresence({
     const camera = new THREE.PerspectiveCamera(fullScreen ? 36 : 32, width / height, 0.1, 20);
     camera.position.copy(fullScreen ? FULLSCREEN_CAMERA_POS : COMPACT_CAMERA_POS);
     if (fullScreen) {
-      camera.setViewOffset(width, height, 0, Math.round(height * 0.12), width, height);
+      camera.setViewOffset(width, height, 0, Math.round(height * FULLSCREEN_VIEW_OFFSET_Y), width, height);
     }
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -81,7 +82,7 @@ export function MiniChairPresence({
     controls.dampingFactor = 0.08;
     controls.enableZoom = fullScreen;
     controls.minDistance = 1.2;
-    controls.maxDistance = 7.0;
+    controls.maxDistance = 10.0;
     controls.enablePan = false;
     controls.minPolarAngle = 0.25;
     controls.maxPolarAngle = Math.PI * 0.48;
@@ -398,7 +399,7 @@ export function MiniChairPresence({
           nextWidth,
           nextHeight,
           0,
-          Math.round(nextHeight * 0.12),
+          Math.round(nextHeight * FULLSCREEN_VIEW_OFFSET_Y),
           nextWidth,
           nextHeight,
         );
