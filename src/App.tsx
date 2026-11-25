@@ -25,7 +25,7 @@ import { ListenLibraryDrawer } from './components/ListenLibraryDrawer';
 import { ListenSessionModal } from './components/ListenSessionModal';
 import { useLiveStream } from './hooks/useLiveStream';
 import { useListenManager } from './hooks/useListenManager';
-import type { ListenSession } from './listen/contracts';
+import type { ListenSession, ListenSessionType } from './listen/contracts';
 import type { ListenSourceCitation } from './listen/search';
 import {
   getOrCreateMiruoUserId,
@@ -79,6 +79,7 @@ export default function App() {
   const [lastLiveAssistantText, setLastLiveAssistantText] = useState('');
   const [isConnectorsOpen, setIsConnectorsOpen] = useState(false);
   const [show3DChair, setShow3DChair] = useState(false);
+  const [selectedListenType, setSelectedListenType] = useState<ListenSessionType>('other');
   const [isListenActivationOpen, setIsListenActivationOpen] = useState(false);
   const [isStartingListen, setIsStartingListen] = useState(false);
   const [isListenLibraryOpen, setIsListenLibraryOpen] = useState(false);
@@ -939,14 +940,27 @@ export default function App() {
     }
   };
 
+  const LISTEN_BADGE_OPTIONS: ReadonlyArray<{
+    value: Exclude<ListenSessionType, 'other'>;
+    label: string;
+  }> = [
+    { value: 'meeting', label: 'Meeting' },
+    { value: 'lecture', label: 'Lecture' },
+    { value: 'conversation', label: 'Conversation' },
+  ];
+
+  const handleToggleListenBadge = (value: Exclude<ListenSessionType, 'other'>) => {
+    setSelectedListenType((prev) => (prev === value ? 'other' : value));
+  };
+
   return (
     <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
       {show3DChair ? (
         <div className="relative flex h-full w-full flex-1 items-center justify-center overflow-hidden">
           <MiniChairPresence fullScreen />
 
-          {/* Prominent Play + small Voice Listen control positioned below the 3D scene */}
-          <div className="pointer-events-none fixed inset-x-0 top-[56%] z-20 flex flex-col items-center gap-5 px-4">
+          {/* Prominent Play + small Voice Listen control & machined category pills below the 3D scene */}
+          <div className="pointer-events-none fixed inset-x-0 top-[55%] z-20 flex flex-col items-center gap-6 px-4">
             <button
               type="button"
               onClick={handleListenPrimaryAction}
@@ -983,6 +997,37 @@ export default function App() {
                 <PlayVoiceIcon className="relative h-9 w-9 translate-x-[1px]" />
               )}
             </button>
+
+            <div
+              role="group"
+              aria-label="Session category"
+              className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 sm:gap-3"
+            >
+              {LISTEN_BADGE_OPTIONS.map((option) => {
+                const isSelected = selectedListenType === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={isListenRecordingActive}
+                    aria-pressed={isSelected}
+                    data-selected={isSelected}
+                    onClick={() => handleToggleListenBadge(option.value)}
+                    className="chrome-pill inline-flex h-9 cursor-pointer items-center justify-center rounded-full px-4 text-[12.5px] font-medium tracking-[-0.01em] whitespace-nowrap transition-[transform,color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-[0.5px] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-60 sm:h-[38px] sm:px-[18px]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`inline-flex items-center overflow-hidden transition-[width,margin,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                        isSelected ? 'mr-1.5 w-3.5 opacity-100' : 'mr-0 w-0 opacity-0'
+                      }`}
+                    >
+                      <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                    </span>
+                    <span>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
             {isListenRecordingActive && listenManager.activeSession && (
               <div className="pointer-events-auto w-full max-w-[740px]">
@@ -1534,6 +1579,7 @@ export default function App() {
       <ListenActivationModal
         isOpen={isListenActivationOpen}
         isStarting={isStartingListen}
+        defaultSessionType={show3DChair ? selectedListenType : 'meeting'}
         errorMessage={listenManager.recorderError}
         onClose={() => setIsListenActivationOpen(false)}
         onStart={async (input) => {

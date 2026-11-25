@@ -10,6 +10,7 @@ import {
 interface ListenActivationModalProps {
   isOpen: boolean;
   isStarting: boolean;
+  defaultSessionType?: ListenSessionType;
   errorMessage?: string | null;
   onStart: (input: {
     type: ListenSessionType;
@@ -53,11 +54,12 @@ const RETENTION_LABELS: Record<ListenAudioRetentionPolicy, { label: string; deta
 export function ListenActivationModal({
   isOpen,
   isStarting,
+  defaultSessionType,
   errorMessage,
   onStart,
   onClose,
 }: ListenActivationModalProps) {
-  const [sessionType, setSessionType] = useState<ListenSessionType>('meeting');
+  const [sessionType, setSessionType] = useState<ListenSessionType>(defaultSessionType ?? 'meeting');
   const [title, setTitle] = useState('');
   const [retentionPolicy, setRetentionPolicy] =
     useState<ListenAudioRetentionPolicy>('retain_indefinitely');
@@ -65,6 +67,9 @@ export function ListenActivationModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (defaultSessionType) {
+      setSessionType(defaultSessionType);
+    }
     setConsentConfirmed(false);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isStarting) {
@@ -74,7 +79,7 @@ export function ListenActivationModal({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isOpen, isStarting, onClose]);
+  }, [isOpen, isStarting, onClose, defaultSessionType]);
 
   if (!isOpen) return null;
 
