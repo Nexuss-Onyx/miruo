@@ -12,8 +12,8 @@ interface MiniChairPresenceProps {
   fullScreen?: boolean;
 }
 
-const COMPACT_CAMERA_POS = new THREE.Vector3(0.14, 0.66, 1.52);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.18, 0.78, 1.72);
+const COMPACT_CAMERA_POS = new THREE.Vector3(0.14, 0.66, 1.46);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.18, 0.78, 1.64);
 const TARGET_POS = new THREE.Vector3(0, 0.48, 0.02);
 
 function detectSoftwareWebGl(): boolean {
@@ -122,7 +122,7 @@ export function MiniChairPresence({
     const contactTexture = createContactShadowTexture();
     contactTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-    const chairContactGeo = new THREE.PlaneGeometry(0.76, 0.76);
+    const chairContactGeo = new THREE.PlaneGeometry(0.68, 0.68);
     const chairContactMat = new THREE.MeshBasicMaterial({
       map: contactTexture,
       transparent: true,
@@ -134,9 +134,9 @@ export function MiniChairPresence({
     chairContactMesh.position.set(0, 0.002, 0);
     scene.add(chairContactMesh);
 
-    // Smaller mini slate-grey chair centered on the floor under the larger mascot
+    // Tailored mini slate-grey chair fitted beneath the larger prominent mascot
     const chair = buildMiniChair('grey');
-    chair.root.scale.setScalar(0.46);
+    chair.root.scale.setScalar(0.42);
     chair.root.position.set(0, 0, 0);
     scene.add(chair.root);
 
