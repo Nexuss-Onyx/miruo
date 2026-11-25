@@ -191,14 +191,16 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
       if (cosPhi >= 0) {
         const rawU = 0.5 + (localX / scaleH) / MASCOT_ASPECT;
         if (v > 0.50) {
-          const robeClamp = Math.min(rU * 0.84, 0.125);
+          // Wider UV sampling across the robe body so we pick up the warm
+          // ivory-to-taupe ceramic gradient rather than just the bright center strip.
+          const robeClamp = Math.min(rU * 0.92, 0.19);
           u = Math.max(0.5 - robeClamp, Math.min(0.5 + robeClamp, rawU));
         } else {
           u = rawU;
         }
       } else {
         const backDepth = Math.abs(cosPhi);
-        const rimFactor = v > 0.50 ? Math.min(rU * 0.80, 0.11) : rU * (0.95 - backDepth * 0.03);
+        const rimFactor = v > 0.50 ? Math.min(rU * 0.88, 0.16) : rU * (0.95 - backDepth * 0.03);
         const rimU = 0.5 + Math.sign(sinPhi || 1) * rimFactor;
         const frontEdgeU = 0.5 + (localX / scaleH) / MASCOT_ASPECT;
         const blend = smoothstep(0, 0.28, backDepth);
@@ -323,11 +325,11 @@ function buildSculptedArmGeometry(side: -1 | 1): {
   posAttr.needsUpdate = true;
   armGeo.computeVertexNormals();
   // Sample clean mid-torso ceramic gradient (matches sleeve shading without chalkiness)
-  remapGeometryUvs(armGeo, 0.45, 0.55, 0.62, 0.78);
+  remapGeometryUvs(armGeo, 0.38, 0.62, 0.58, 0.78);
 
   const handGeo = new THREE.SphereGeometry(0.062, 24, 18);
   handGeo.scale(0.88, 0.72, 1.18);
-  remapGeometryUvs(handGeo, 0.45, 0.55, 0.64, 0.78);
+  remapGeometryUvs(handGeo, 0.40, 0.60, 0.60, 0.76);
 
   return {
     armGeo,
@@ -351,7 +353,7 @@ function buildSculptedShoeGeometry(): THREE.BufferGeometry {
   ];
   const geo = new THREE.LatheGeometry(shoePoints, 32);
   geo.scale(0.95, 1.0, 1.26);
-  remapGeometryUvs(geo, 0.45, 0.55, 0.70, 0.84);
+  remapGeometryUvs(geo, 0.38, 0.62, 0.66, 0.84);
   return geo;
 }
 
@@ -369,17 +371,18 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   torsoGroup.name = 'SeatedMiruoTorso';
   root.add(torsoGroup);
 
+  // Warm matte porcelain — no emissive at all; let studio lighting handle
+  // shadow gradients naturally so the ceramic warmth isn't blown out to white.
   const material = new THREE.MeshPhysicalMaterial({
-    color: 0xf4ecdf,
-    roughness: 0.48,
-    metalness: 0.01,
-    clearcoat: 0.18,
-    clearcoatRoughness: 0.38,
-    sheen: 0.12,
-    sheenRoughness: 0.8,
-    envMapIntensity: 0.42,
-    emissive: new THREE.Color(0xffffff),
-    emissiveIntensity: 0.04,
+    color: 0xe8dcc8, // warm ivory-taupe base (darker than texture so multiply doesn't wash out)
+    roughness: 0.52,
+    metalness: 0.0,
+    clearcoat: 0.12,
+    clearcoatRoughness: 0.44,
+    sheen: 0.08,
+    sheenRoughness: 0.75,
+    sheenColor: new THREE.Color(0xd4c4a8), // warm taupe sheen matching reference shadow tones
+    envMapIntensity: 0.28,
   });
 
   const disposableGeometries: THREE.BufferGeometry[] = [];
@@ -430,10 +433,10 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   const shinShaftLen = 0.34;
 
   const thighGeo = trackGeo(new THREE.CapsuleGeometry(legRadius, thighShaftLen, 14, 26));
-  remapGeometryUvs(thighGeo, 0.45, 0.55, 0.64, 0.78);
+  remapGeometryUvs(thighGeo, 0.38, 0.62, 0.60, 0.78);
 
   const shinGeo = trackGeo(new THREE.CapsuleGeometry(legRadius, shinShaftLen, 14, 26));
-  remapGeometryUvs(shinGeo, 0.45, 0.55, 0.68, 0.82);
+  remapGeometryUvs(shinGeo, 0.38, 0.62, 0.64, 0.82);
 
   const shoeGeo = trackGeo(buildSculptedShoeGeometry());
 
@@ -483,9 +486,9 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
     material,
     setSurfaceTexture: (texture: THREE.Texture, isDark: boolean) => {
       material.map = texture;
-      material.emissiveMap = texture;
-      material.color.setHex(isDark ? 0xeee4d4 : 0xf6efe4);
-      material.emissiveIntensity = isDark ? 0.04 : 0.06;
+      // No emissive / emissiveMap — let studio lights create natural shadow gradients
+      // so the warm ceramic ivory-to-taupe tones from the texture aren't blown to white.
+      material.color.setHex(isDark ? 0xddd0bc : 0xe6dac6);
       material.needsUpdate = true;
     },
     dispose: () => {

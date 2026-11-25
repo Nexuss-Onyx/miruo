@@ -49,7 +49,7 @@ export function MiniChairPresence({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 0.94;
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
@@ -87,11 +87,12 @@ export function MiniChairPresence({
     controls.maxPolarAngle = Math.PI * 0.48;
     controls.update();
 
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x7c8694, 0.72);
+    // Warm-tinted hemisphere for natural ceramic shading (not cool blue-white)
+    const hemiLight = new THREE.HemisphereLight(0xf5efe4, 0x7c8694, 0.58);
     scene.add(hemiLight);
 
-    // Top-left-front key light matching the natural studio lighting on Miruo's artwork
-    const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.38);
+    // Top-left-front key light — warm tinted, moderate intensity to preserve ceramic gradients
+    const keyLight = new THREE.DirectionalLight(0xfff2dc, 1.08);
     keyLight.position.set(-2.1, 3.8, 2.6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(2048, 2048);
@@ -105,11 +106,11 @@ export function MiniChairPresence({
     keyLight.shadow.normalBias = 0.018;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.32);
+    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.22);
     fillLight.position.set(1.8, 1.4, 2.2);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.52);
+    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.38);
     rimLight.position.set(2.2, 2.2, -2.5);
     scene.add(rimLight);
 
@@ -289,10 +290,10 @@ export function MiniChairPresence({
     const loadMascotForTheme = () => {
       const token = ++textureLoadToken;
       const isDark = document.documentElement.classList.contains('dark');
-      renderer.toneMappingExposure = isDark ? 0.96 : 1.04;
-      keyLight.intensity = isDark ? 1.24 : 1.42;
-      fillLight.intensity = isDark ? 0.24 : 0.36;
-      hemiLight.intensity = isDark ? 0.62 : 0.78;
+      renderer.toneMappingExposure = isDark ? 0.86 : 0.94;
+      keyLight.intensity = isDark ? 0.96 : 1.12;
+      fillLight.intensity = isDark ? 0.16 : 0.24;
+      hemiLight.intensity = isDark ? 0.48 : 0.62;
       createMiruoSurfaceTexture(isDark)
         .then((texture) => {
           if (isDisposed || token !== textureLoadToken) {
