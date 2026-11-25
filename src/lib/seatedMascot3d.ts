@@ -4,16 +4,18 @@ import { MASCOT_ASPECT } from './mascotTexture';
 export interface SeatedMascotAssembly {
   root: THREE.Group;
   torsoGroup: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
   leftKneePivot: THREE.Group;
   rightKneePivot: THREE.Group;
-  material: THREE.MeshStandardMaterial;
+  material: THREE.MeshPhysicalMaterial;
   setSurfaceTexture: (texture: THREE.Texture) => void;
   dispose: () => void;
 }
 
 /**
- * Exact normalized half-width silhouette profile [vNorm, radiusNorm]
- * measured directly from the real Miruo mascot artwork (y = 116..996).
+ * Trimmed body-and-hood silhouette profile [vNorm, radiusNorm] excluding the 2D painted
+ * side arms so the articulated 3D arms & hands sit cleanly outside the A-line robe.
  */
 const SILHOUETTE_PROFILE: ReadonlyArray<readonly [number, number]> = [
   [0.004, 0.022],
@@ -39,24 +41,24 @@ const SILHOUETTE_PROFILE: ReadonlyArray<readonly [number, number]> = [
   [0.448, 0.132],
   [0.471, 0.127],
   [0.493, 0.128],
-  [0.515, 0.134],
-  [0.537, 0.142],
-  [0.560, 0.153],
-  [0.582, 0.162],
-  [0.604, 0.171],
-  [0.626, 0.179],
-  [0.648, 0.187],
-  [0.671, 0.194],
-  [0.693, 0.201],
-  [0.715, 0.206],
-  [0.737, 0.209],
-  [0.760, 0.209],
-  [0.782, 0.206],
-  [0.804, 0.184],
-  [0.826, 0.170],
-  [0.848, 0.176],
-  [0.871, 0.183],
-  [0.893, 0.168],
+  [0.515, 0.132],
+  [0.537, 0.136],
+  [0.560, 0.139],
+  [0.582, 0.141],
+  [0.604, 0.144],
+  [0.626, 0.147],
+  [0.648, 0.151],
+  [0.671, 0.155],
+  [0.693, 0.159],
+  [0.715, 0.163],
+  [0.737, 0.167],
+  [0.760, 0.171],
+  [0.782, 0.175],
+  [0.804, 0.178],
+  [0.826, 0.180],
+  [0.848, 0.181],
+  [0.871, 0.182],
+  [0.893, 0.170],
 ];
 
 function sampleProfileRadius(v: number): number {
@@ -82,11 +84,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * Builds the volumetric upper body + seated lap mesh matching the real Miruo silhouette,
- * resting against the backrest and draping smoothly over her folded thighs.
+ * with deepened hood visor recess and clean robe-only UVs (no painted side-arm seams).
  */
 function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.BufferGeometry {
-  const vSteps = 56;
-  const radialSegs = 64;
+  const vSteps = 60;
+  const radialSegs = 68;
   const vStart = 0.004;
   const vEnd = 0.893;
 
@@ -106,9 +108,8 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
     const lapY = seatTopY + 0.036 * scaleH;
     const centerY = uprightY * (1 - lapBlend) + lapY * lapBlend;
 
-    // Seated further back so her back meets the backrest cushion naturally
     const baseZ = -0.09 + uprightProgress * 0.035;
-    const centerZ = baseZ + lapBlend * 0.16;
+    const centerZ = baseZ + lapBlend * 0.165;
 
     const pitchForward = lapBlend * 0.34;
     const cosP = Math.cos(pitchForward);
@@ -126,9 +127,10 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
       let localX = r * sinPhi;
       let localZ = r * depthScale * cosPhi;
 
-      if (visorY > 0 && cosPhi > 0.35) {
+      // Deepened 3D hood visor overhang recess for crisp brow shadow
+      if (visorY > 0 && cosPhi > 0.32) {
         const visorX = 1 - smoothstep(0.55, 0.82, Math.abs(sinPhi));
-        const recess = 0.024 * scaleH * visorY * visorX * smoothstep(0.35, 0.65, cosPhi);
+        const recess = 0.034 * scaleH * visorY * visorX * smoothstep(0.32, 0.65, cosPhi);
         localZ -= recess;
       }
 
@@ -144,17 +146,26 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
       }
 
       if (iy === vSteps) {
-        wx *= 0.92;
+        wx *= 0.93;
       }
 
       positions.push(wx, wy, wz);
 
+      // Keep torso UVs inside the clean robe width below the neck so 2D painted arm creases
+      // don't appear beneath the real 3D arms
       let u: number;
       if (cosPhi >= 0) {
-        u = 0.5 + (localX / scaleH) / MASCOT_ASPECT;
+        const rawU = 0.5 + (localX / scaleH) / MASCOT_ASPECT;
+        if (v > 0.50) {
+          const robeClamp = Math.min(rU * 0.86, 0.13);
+          u = Math.max(0.5 - robeClamp, Math.min(0.5 + robeClamp, rawU));
+        } else {
+          u = rawU;
+        }
       } else {
         const backDepth = Math.abs(cosPhi);
-        const rimU = 0.5 + Math.sign(sinPhi || 1) * rU * (0.95 - backDepth * 0.03);
+        const rimFactor = v > 0.50 ? Math.min(rU * 0.82, 0.115) : rU * (0.95 - backDepth * 0.03);
+        const rimU = 0.5 + Math.sign(sinPhi || 1) * rimFactor;
         const frontEdgeU = 0.5 + (localX / scaleH) / MASCOT_ASPECT;
         const blend = smoothstep(0, 0.28, backDepth);
         u = frontEdgeU * (1 - blend) + rimU * blend;
@@ -192,8 +203,8 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
 }
 
 /**
- * Remaps UVs of a primitive geometry into a clean sub-rectangle of the Miruo texture
- * (used for thighs, lower legs, and rounded ceramic shoes).
+ * Remaps UVs of a primitive/lathe/tube geometry into a clean ceramic sub-rectangle
+ * of the Miruo texture so arms, hands, legs, and shoes match the exact body tone.
  */
 function remapGeometryUvs(
   geo: THREE.BufferGeometry,
@@ -215,9 +226,88 @@ function remapGeometryUvs(
 }
 
 /**
+ * Creates a smooth tapered ceramic arm + rounded mitten hand following a natural seated
+ * curve from shoulder down onto Miruo's lap/thigh.
+ */
+function buildSculptedArmGeometry(side: -1 | 1): {
+  armGeo: THREE.BufferGeometry;
+  shoulderCapGeo: THREE.BufferGeometry;
+  handGeo: THREE.BufferGeometry;
+  handPos: THREE.Vector3;
+} {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(side * 0.062, -0.14, 0.085),
+    new THREE.Vector3(side * 0.018, -0.25, 0.215),
+    new THREE.Vector3(side * -0.036, -0.282, 0.275),
+  ]);
+
+  const armGeo = new THREE.TubeGeometry(curve, 24, 0.048, 18, false);
+  // Gently taper arm radius slightly toward the wrist for soft toy proportions
+  const posAttr = armGeo.getAttribute('position');
+  const radialSegs = 18;
+  const tubularSegs = 24;
+  for (let i = 0; i <= tubularSegs; i += 1) {
+    const t = i / tubularSegs;
+    const center = curve.getPointAt(t);
+    const scaleR = 1.04 - 0.16 * smoothstep(0.15, 1.0, t);
+    for (let j = 0; j <= radialSegs; j += 1) {
+      const idx = i * (radialSegs + 1) + j;
+      const vx = posAttr.getX(idx);
+      const vy = posAttr.getY(idx);
+      const vz = posAttr.getZ(idx);
+      posAttr.setXYZ(
+        idx,
+        center.x + (vx - center.x) * scaleR,
+        center.y + (vy - center.y) * scaleR,
+        center.z + (vz - center.z) * scaleR,
+      );
+    }
+  }
+  posAttr.needsUpdate = true;
+  armGeo.computeVertexNormals();
+  remapGeometryUvs(armGeo, 0.46, 0.54, 0.60, 0.72);
+
+  const shoulderCapGeo = new THREE.SphereGeometry(0.05, 18, 14);
+  remapGeometryUvs(shoulderCapGeo, 0.46, 0.54, 0.60, 0.68);
+
+  // Soft sculpted mitten-like hand resting gently on lap
+  const handGeo = new THREE.SphereGeometry(0.054, 22, 16);
+  handGeo.scale(0.95, 0.78, 1.24);
+  remapGeometryUvs(handGeo, 0.46, 0.54, 0.62, 0.73);
+
+  return {
+    armGeo,
+    shoulderCapGeo,
+    handGeo,
+    handPos: new THREE.Vector3(side * -0.04, -0.285, 0.288),
+  };
+}
+
+/**
+ * Builds a chunky tapered ceramic lower-leg + broad flat-soled rounded Miruo shoe.
+ */
+function buildSculptedShoeGeometry(): THREE.BufferGeometry {
+  const shoePoints = [
+    new THREE.Vector2(0.001, -0.052),
+    new THREE.Vector2(0.068, -0.052), // crisp flat sole base
+    new THREE.Vector2(0.082, -0.042),
+    new THREE.Vector2(0.086, -0.015),
+    new THREE.Vector2(0.082, 0.022),
+    new THREE.Vector2(0.068, 0.052),
+    new THREE.Vector2(0.001, 0.062),
+  ];
+  const geo = new THREE.LatheGeometry(shoePoints, 28);
+  geo.scale(0.94, 1.0, 1.26); // broad rounded oval toe pointing forward (+Z)
+  remapGeometryUvs(geo, 0.46, 0.54, 0.66, 0.78);
+  return geo;
+}
+
+/**
  * Builds the oversized seated 3D Miruo mascot dominating the mini chair,
- * with seamless ball-jointed bent knees over the front cushion lip and
- * dangling legs/shoes slightly above the floor clear of all casters.
+ * featuring articulated curved arms & soft hands resting on her lap,
+ * seamless ball-jointed bent knees, and chunky flat-soled shoes dangling
+ * slightly above the floor.
  */
 export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   const root = new THREE.Group();
@@ -227,12 +317,16 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   torsoGroup.name = 'SeatedMiruoTorso';
   root.add(torsoGroup);
 
-  const material = new THREE.MeshStandardMaterial({
+  const material = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: 0.58,
-    metalness: 0.02,
+    roughness: 0.44,
+    metalness: 0.01,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.36,
+    sheen: 0.14,
+    sheenRoughness: 0.75,
     emissive: new THREE.Color(0xffffff),
-    emissiveIntensity: 0.24,
+    emissiveIntensity: 0.13,
   });
 
   const disposableGeometries: THREE.BufferGeometry[] = [];
@@ -249,30 +343,62 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   torsoMesh.receiveShadow = true;
   torsoGroup.add(torsoMesh);
 
-  // Matching radius R for thigh & shin ensures a seamless G1-continuous knee joint
-  const legRadius = 0.068;
+  // Articulated 3D arms & hands resting gently on her seated lap
+  const createArm = (side: -1 | 1): THREE.Group => {
+    const armPivot = new THREE.Group();
+    armPivot.position.set(side * 0.198, seatTopY + 0.415, -0.045);
+    torsoGroup.add(armPivot);
+
+    const { armGeo, shoulderCapGeo, handGeo, handPos } = buildSculptedArmGeometry(side);
+    trackGeo(armGeo);
+    trackGeo(shoulderCapGeo);
+    trackGeo(handGeo);
+
+    const shoulderMesh = new THREE.Mesh(shoulderCapGeo, material);
+    shoulderMesh.castShadow = true;
+    shoulderMesh.receiveShadow = true;
+    armPivot.add(shoulderMesh);
+
+    const armMesh = new THREE.Mesh(armGeo, material);
+    armMesh.castShadow = true;
+    armMesh.receiveShadow = true;
+    armPivot.add(armMesh);
+
+    const handMesh = new THREE.Mesh(handGeo, material);
+    handMesh.position.copy(handPos);
+    handMesh.rotation.x = 0.22;
+    handMesh.rotation.y = side * -0.24;
+    handMesh.castShadow = true;
+    handMesh.receiveShadow = true;
+    armPivot.add(handMesh);
+
+    return armPivot;
+  };
+
+  const leftArmPivot = createArm(-1);
+  const rightArmPivot = createArm(1);
+
+  // Seamless G1-continuous bent knees, chunky ceramic legs & flat-soled shoes
+  const legRadius = 0.072;
   const thighShaftLen = 0.22;
   const shinShaftLen = 0.36;
 
-  // Sample clean creamy ceramic tone from the lower robe/leg surface
+  // Sample clean creamy-pearl ceramic tone from the center chest/robe of the real texture
   const thighGeo = trackGeo(new THREE.CapsuleGeometry(legRadius, thighShaftLen, 12, 24));
-  remapGeometryUvs(thighGeo, 0.37, 0.43, 0.83, 0.87);
+  remapGeometryUvs(thighGeo, 0.46, 0.54, 0.60, 0.70);
 
   const shinGeo = trackGeo(new THREE.CapsuleGeometry(legRadius, shinShaftLen, 12, 24));
-  remapGeometryUvs(shinGeo, 0.37, 0.43, 0.84, 0.88);
+  remapGeometryUvs(shinGeo, 0.46, 0.54, 0.62, 0.72);
 
-  const shoeGeo = trackGeo(new THREE.CapsuleGeometry(0.066, 0.078, 12, 22));
-  remapGeometryUvs(shoeGeo, 0.35, 0.43, 0.955, 0.985);
+  const shoeGeo = trackGeo(buildSculptedShoeGeometry());
 
-  // Knee sits right at the front rounded lip of the cushion (seatFrontZ = 0.415)
   const kneeY = seatTopY + 0.044;
   const kneeZ = 0.405;
-  const legOffsetX = 0.078;
+  const legOffsetX = 0.082;
 
   const createFoldedLeg = (side: -1 | 1): THREE.Group => {
     const x = side * legOffsetX;
 
-    // Front sphere of thigh capsule is centered EXACTLY at (x, kneeY, kneeZ)
     const thighMesh = new THREE.Mesh(thighGeo, material);
     thighMesh.rotation.x = Math.PI / 2;
     thighMesh.position.set(x, kneeY, kneeZ - thighShaftLen * 0.5);
@@ -280,23 +406,18 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
     thighMesh.receiveShadow = true;
     torsoGroup.add(thighMesh);
 
-    // Knee hinge pivot centered at the shared knee sphere (x, kneeY, kneeZ)
     const kneePivot = new THREE.Group();
     kneePivot.position.set(x, kneeY, kneeZ);
     root.add(kneePivot);
 
-    // Top sphere of shin capsule is centered EXACTLY at (0, 0, 0) in kneePivot
     const shinMesh = new THREE.Mesh(shinGeo, material);
     shinMesh.position.set(0, -shinShaftLen * 0.5, 0);
     shinMesh.castShadow = true;
     shinMesh.receiveShadow = true;
     kneePivot.add(shinMesh);
 
-    // Rounded ceramic shoe attached seamlessly at bottom of shin (bottom ~0.14 above y = 0)
     const shoeMesh = new THREE.Mesh(shoeGeo, material);
-    shoeMesh.rotation.x = Math.PI / 2;
-    shoeMesh.scale.set(1.02, 1.0, 0.84);
-    shoeMesh.position.set(0, -shinShaftLen - 0.062, 0.03);
+    shoeMesh.position.set(0, -shinShaftLen - 0.048, 0.032);
     shoeMesh.castShadow = true;
     shoeMesh.receiveShadow = true;
     kneePivot.add(shoeMesh);
@@ -310,6 +431,8 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   return {
     root,
     torsoGroup,
+    leftArmPivot,
+    rightArmPivot,
     leftKneePivot,
     rightKneePivot,
     material,

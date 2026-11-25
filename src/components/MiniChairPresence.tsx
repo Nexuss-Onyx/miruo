@@ -84,24 +84,28 @@ export function MiniChairPresence({
     controls.maxPolarAngle = Math.PI * 0.48;
     controls.update();
 
-    const hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x94a3b8, 0.88);
+    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x94a3b8, 0.92);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ec, 1.85);
+    const keyLight = new THREE.DirectionalLight(0xfff7ec, 1.55);
     keyLight.position.set(2.2, 4.2, 2.8);
     keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 10;
-    keyLight.shadow.camera.left = -1.6;
-    keyLight.shadow.camera.right = 1.6;
-    keyLight.shadow.camera.top = 1.6;
-    keyLight.shadow.camera.bottom = -1.6;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.camera.left = -1.2;
+    keyLight.shadow.camera.right = 1.2;
+    keyLight.shadow.camera.top = 1.3;
+    keyLight.shadow.camera.bottom = -1.1;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.018;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.8);
+    const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.42);
+    fillLight.position.set(-1.6, 1.5, 2.4);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.72);
     rimLight.position.set(-2.5, 2.0, -2.5);
     scene.add(rimLight);
 
@@ -214,6 +218,14 @@ export function MiniChairPresence({
 
       // Seated torso subtle follow-through
       mascot.torsoGroup.rotation.x = physics.pitchX * 0.45 + Math.sin(elapsedTime * 1.45 - 0.3) * 0.012;
+
+      // Subtle arm/hand inertia follow-through keeping hands resting gently on lap
+      const armBreath = Math.sin(elapsedTime * 1.45 - 0.5) * 0.018;
+      const armBounce = Math.max(-0.14, Math.min(0.14, physics.bounceVel * 0.16));
+      mascot.leftArmPivot.rotation.x = armBreath - armBounce;
+      mascot.rightArmPivot.rotation.x = armBreath - armBounce;
+      mascot.leftArmPivot.rotation.z = physics.swivelVelY * 0.035;
+      mascot.rightArmPivot.rotation.z = physics.swivelVelY * 0.035;
 
       // Coupled knee pendulum physics for folded legs dangling slightly above floor
       const legK = 34;
