@@ -12,12 +12,24 @@ import {
 } from '@google/genai';
 import {
   LISTEN_PROHIBITED_TRANSCRIPTION_MODELS,
+  LISTEN_SESSION_TYPES,
   LISTEN_TRANSCRIPTION_MODEL,
   LISTEN_TRANSCRIPTION_TPM_LIMIT,
   type AudioSegmentRecord,
+  type ContextSegmentationProposal,
+  type ContextualChunk,
   type ListenConfidenceLevel,
+  type ListenSessionType,
+  type SessionSynthesisProposal,
+  type StructuredChunkMemory,
   type TranscriptPassage,
 } from '../listen/contracts.js';
+import { type ChunkerLimits } from '../listen/chunker.js';
+import {
+  runListenChunkStructurerWorker,
+  runListenContextSegmenterWorker,
+  runListenSessionSynthesizerWorker,
+} from '../listen/listenWorkers.js';
 import { tryExtractPcm16FromWavBytes } from '../listen/pipelineQueue.js';
 import {
   assertAllowedListenTranscriptionModel,
@@ -70,10 +82,46 @@ export interface ListenStatusRequest {
   model?: unknown;
 }
 
+export interface ListenSegmentContextRequest {
+  action: 'segment_context';
+  sessionId?: unknown;
+  sessionType?: unknown;
+  existingChunkSummaries?: unknown;
+  overlapPassages?: unknown;
+  candidatePassages?: unknown;
+  flushFinal?: unknown;
+  limits?: unknown;
+}
+
+export interface ListenStructureChunkRequest {
+  action: 'structure_chunk';
+  sessionId?: unknown;
+  sessionType?: unknown;
+  chunk?: unknown;
+  passages?: unknown;
+  overlapPassages?: unknown;
+}
+
+export interface ListenSynthesizeSessionRequest {
+  action: 'synthesize_session';
+  sessionId?: unknown;
+  sessionType?: unknown;
+  startedAt?: unknown;
+  endedAt?: unknown;
+  activeDurationMs?: unknown;
+  completedChunks?: unknown;
+  incompleteChunkCount?: unknown;
+  pendingTranscriptionCount?: unknown;
+  transcriptPreview?: unknown;
+}
+
 export type ListenActionRequestBody =
   | ListenLiveTokenRequest
   | ListenTranscribeSegmentRequest
-  | ListenStatusRequest;
+  | ListenStatusRequest
+  | ListenSegmentContextRequest
+  | ListenStructureChunkRequest
+  | ListenSynthesizeSessionRequest;
 
 export interface ListenLiveTokenResponse {
   token: string;
@@ -101,6 +149,23 @@ export interface ListenStatusResponse {
   model: typeof LISTEN_TRANSCRIPTION_MODEL;
   prohibitedModels: readonly string[];
   tpmStatus: ListenTpmBudgetSnapshot;
+}
+
+export interface ListenSegmentContextResponse {
+  proposal: ContextSegmentationProposal;
+  model: string;
+  usedFallback: boolean;
+}
+
+export interface ListenStructureChunkResponse {
+  structured: StructuredChunkMemory;
+  model: string;
+}
+
+export interface ListenSynthesizeSessionResponse {
+  synthesis: SessionSynthesisProposal;
+  model: string;
+  usedFallback: boolean;
 }
 
 export function sanitizeLanguageCodes(raw: unknown): string[] {
@@ -469,9 +534,185 @@ export function getListenTranscriptionStatus(model?: unknown): ListenStatusRespo
   };
 }
 
+function normalizeListenSessionType(raw: unknown): ListenSessionType {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toLowerCase() as ListenSessionType;
+    if (LISTEN_SESSION_TYPES.includes(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'other';
+}
+
+function sanitizeIncomingPassages(raw: unknown): TranscriptPassage[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: TranscriptPassage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<TranscriptPassage>;
+    if (typeof obj.passageId !== 'string' || !obj.passageId.trim()) continue;
+    if (typeof obj.text !== 'string') continue;
+    clean.push({
+      passageId: obj.passageId.trim(),
+      sessionId: typeof obj.sessionId === 'string' ? obj.sessionId : '',
+      segmentId: typeof obj.segmentId === 'string' ? obj.segmentId : '',
+      startMs: typeof obj.startMs === 'number' && Number.isFinite(obj.startMs) ? obj.startMs : 0,
+      endMs: typeof obj.endMs === 'number' && Number.isFinite(obj.endMs) ? obj.endMs : 0,
+      ...(typeof obj.speakerLabel === 'string' && obj.speakerLabel.trim()
+        ? { speakerLabel: obj.speakerLabel.trim() }
+        : {}),
+      text: obj.text,
+      rawText: typeof obj.rawText === 'string' ? obj.rawText : obj.text,
+      userEdited: Boolean(obj.userEdited),
+      confidence:
+        obj.confidence === 'high' ||
+        obj.confidence === 'medium' ||
+        obj.confidence === 'low' ||
+        obj.confidence === 'uncertain'
+          ? obj.confidence
+          : 'medium',
+      createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
+    });
+  }
+  return clean;
+}
+
+export async function handleSegmentContextAction(
+  body: ListenSegmentContextRequest,
+): Promise<ListenSegmentContextResponse> {
+  const sessionId = validateSafeSessionId(body.sessionId);
+  const candidatePassages = sanitizeIncomingPassages(body.candidatePassages);
+  if (candidatePassages.length === 0) {
+    throw new ApiHttpError(400, 'candidatePassages must contain at least one transcript passage.');
+  }
+  const overlapPassages = sanitizeIncomingPassages(body.overlapPassages);
+  const existingChunkSummaries = Array.isArray(body.existingChunkSummaries)
+    ? body.existingChunkSummaries
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => ({
+          chunkId: typeof item.chunkId === 'string' ? item.chunkId : `chunk_${idx}`,
+          index: typeof item.index === 'number' ? item.index : idx,
+          title: typeof item.title === 'string' ? item.title : `Section ${idx + 1}`,
+          startMs: typeof item.startMs === 'number' ? item.startMs : 0,
+          endMs: typeof item.endMs === 'number' ? item.endMs : 0,
+        }))
+    : [];
+
+  return runListenContextSegmenterWorker({
+    sessionId,
+    sessionType: normalizeListenSessionType(body.sessionType),
+    existingChunkSummaries,
+    overlapPassages,
+    candidatePassages,
+    flushFinal: Boolean(body.flushFinal),
+    limits:
+      body.limits && typeof body.limits === 'object'
+        ? (body.limits as Partial<ChunkerLimits>)
+        : undefined,
+  });
+}
+
+export async function handleStructureChunkAction(
+  body: ListenStructureChunkRequest,
+): Promise<ListenStructureChunkResponse> {
+  const sessionId = validateSafeSessionId(body.sessionId);
+  if (!body.chunk || typeof body.chunk !== 'object' || Array.isArray(body.chunk)) {
+    throw new ApiHttpError(400, 'chunk metadata is required.');
+  }
+  const rawChunk = body.chunk as Partial<ContextualChunk>;
+  if (typeof rawChunk.chunkId !== 'string' || !rawChunk.chunkId.trim()) {
+    throw new ApiHttpError(400, 'chunk.chunkId is required.');
+  }
+  const passages = sanitizeIncomingPassages(body.passages);
+  if (passages.length === 0) {
+    throw new ApiHttpError(400, 'passages must contain at least one transcript passage.');
+  }
+  const overlapPassages = sanitizeIncomingPassages(body.overlapPassages);
+
+  return runListenChunkStructurerWorker({
+    sessionId,
+    sessionType: normalizeListenSessionType(body.sessionType),
+    chunk: {
+      chunkId: rawChunk.chunkId.trim(),
+      sessionId,
+      index: typeof rawChunk.index === 'number' ? rawChunk.index : 0,
+      title: typeof rawChunk.title === 'string' && rawChunk.title.trim() ? rawChunk.title : 'Section',
+      startMs:
+        typeof rawChunk.startMs === 'number' && Number.isFinite(rawChunk.startMs)
+          ? rawChunk.startMs
+          : passages[0].startMs,
+      endMs:
+        typeof rawChunk.endMs === 'number' && Number.isFinite(rawChunk.endMs)
+          ? rawChunk.endMs
+          : passages[passages.length - 1].endMs,
+      passageIds: Array.isArray(rawChunk.passageIds)
+        ? rawChunk.passageIds.filter((id): id is string => typeof id === 'string')
+        : passages.map((p) => p.passageId),
+    },
+    passages,
+    overlapPassages,
+  });
+}
+
+export async function handleSynthesizeSessionAction(
+  body: ListenSynthesizeSessionRequest,
+): Promise<ListenSynthesizeSessionResponse> {
+  const sessionId = validateSafeSessionId(body.sessionId);
+  const completedChunks = Array.isArray(body.completedChunks)
+    ? body.completedChunks
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .filter(
+          (item) =>
+            typeof item.chunkId === 'string' &&
+            item.structured &&
+            typeof item.structured === 'object',
+        )
+        .map((item, idx) => ({
+          chunkId: String(item.chunkId),
+          index: typeof item.index === 'number' ? item.index : idx,
+          startMs: typeof item.startMs === 'number' ? item.startMs : 0,
+          endMs: typeof item.endMs === 'number' ? item.endMs : 0,
+          structured: item.structured as StructuredChunkMemory,
+        }))
+    : [];
+
+  return runListenSessionSynthesizerWorker({
+    sessionId,
+    sessionType: normalizeListenSessionType(body.sessionType),
+    startedAt:
+      typeof body.startedAt === 'string' && body.startedAt.trim()
+        ? body.startedAt
+        : new Date().toISOString(),
+    endedAt: typeof body.endedAt === 'string' ? body.endedAt : null,
+    activeDurationMs:
+      typeof body.activeDurationMs === 'number' && Number.isFinite(body.activeDurationMs)
+        ? Math.max(0, Math.round(body.activeDurationMs))
+        : 0,
+    completedChunks,
+    incompleteChunkCount:
+      typeof body.incompleteChunkCount === 'number' && Number.isFinite(body.incompleteChunkCount)
+        ? Math.max(0, Math.round(body.incompleteChunkCount))
+        : 0,
+    pendingTranscriptionCount:
+      typeof body.pendingTranscriptionCount === 'number' &&
+      Number.isFinite(body.pendingTranscriptionCount)
+        ? Math.max(0, Math.round(body.pendingTranscriptionCount))
+        : 0,
+    transcriptPreview:
+      typeof body.transcriptPreview === 'string' ? body.transcriptPreview : undefined,
+  });
+}
+
 export async function handleListenActionRequest(
   rawBody: unknown,
-): Promise<ListenLiveTokenResponse | ListenSegmentTranscriptionResponse | ListenStatusResponse> {
+): Promise<
+  | ListenLiveTokenResponse
+  | ListenSegmentTranscriptionResponse
+  | ListenStatusResponse
+  | ListenSegmentContextResponse
+  | ListenStructureChunkResponse
+  | ListenSynthesizeSessionResponse
+> {
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     throw new ApiHttpError(400, 'Request body must be a JSON object.');
   }
@@ -485,10 +726,16 @@ export async function handleListenActionRequest(
       return transcribeListenSegment(body as unknown as ListenTranscribeSegmentRequest);
     case 'status':
       return getListenTranscriptionStatus(body.model);
+    case 'segment_context':
+      return handleSegmentContextAction(body as unknown as ListenSegmentContextRequest);
+    case 'structure_chunk':
+      return handleStructureChunkAction(body as unknown as ListenStructureChunkRequest);
+    case 'synthesize_session':
+      return handleSynthesizeSessionAction(body as unknown as ListenSynthesizeSessionRequest);
     default:
       throw new ApiHttpError(
         400,
-        'Unsupported Listen action. Expected "live_token", "transcribe_segment", or "status".',
+        'Unsupported Listen action. Expected "live_token", "transcribe_segment", "status", "segment_context", "structure_chunk", or "synthesize_session".',
       );
   }
 }
