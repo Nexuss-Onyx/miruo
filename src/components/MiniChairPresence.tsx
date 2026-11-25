@@ -12,9 +12,9 @@ interface MiniChairPresenceProps {
   fullScreen?: boolean;
 }
 
-const COMPACT_CAMERA_POS = new THREE.Vector3(0.16, 0.72, 1.85);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.22, 0.82, 2.15);
-const TARGET_POS = new THREE.Vector3(0, 0.44, 0.02);
+const COMPACT_CAMERA_POS = new THREE.Vector3(0.14, 0.66, 1.52);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.18, 0.78, 1.72);
+const TARGET_POS = new THREE.Vector3(0, 0.48, 0.02);
 
 function detectSoftwareWebGl(): boolean {
   const canvas = document.createElement('canvas');
@@ -136,7 +136,7 @@ export function MiniChairPresence({
 
     // Smaller mini slate-grey chair centered on the floor under the larger mascot
     const chair = buildMiniChair('grey');
-    chair.root.scale.setScalar(0.48);
+    chair.root.scale.setScalar(0.46);
     chair.root.position.set(0, 0, 0);
     scene.add(chair.root);
 

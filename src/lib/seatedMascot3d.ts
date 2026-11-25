@@ -123,7 +123,7 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
     const uprightProgress = Math.min(1, (v - vStart) / (0.78 - vStart));
 
     const uprightY = seatTopY + (1 - uprightProgress) * (0.76 * scaleH) + 0.06 * scaleH;
-    const lapY = seatTopY + 0.072;
+    const lapY = seatTopY + 0.082;
     const centerY = uprightY * (1 - lapBlend) + lapY * lapBlend;
 
     // Seated comfortably back against backrest while the flared dress drapes forward over lap
@@ -294,12 +294,12 @@ function buildSculptedArmGeometry(side: -1 | 1): {
 } {
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(side * 0.056, -0.125, 0.068),
-    new THREE.Vector3(side * 0.032, -0.238, 0.195),
-    new THREE.Vector3(side * -0.008, -0.268, 0.258),
+    new THREE.Vector3(side * 0.064, -0.14, 0.078),
+    new THREE.Vector3(side * 0.036, -0.268, 0.218),
+    new THREE.Vector3(side * -0.008, -0.302, 0.285),
   ]);
 
-  const armGeo = new THREE.TubeGeometry(curve, 28, 0.05, 22, false);
+  const armGeo = new THREE.TubeGeometry(curve, 28, 0.056, 22, false);
   const posAttr = armGeo.getAttribute('position');
   const radialSegs = 22;
   const tubularSegs = 28;
@@ -325,14 +325,14 @@ function buildSculptedArmGeometry(side: -1 | 1): {
   // Sample clean mid-torso ceramic gradient (matches sleeve shading without chalkiness)
   remapGeometryUvs(armGeo, 0.45, 0.55, 0.62, 0.78);
 
-  const handGeo = new THREE.SphereGeometry(0.048, 24, 18);
+  const handGeo = new THREE.SphereGeometry(0.054, 24, 18);
   handGeo.scale(0.88, 0.72, 1.18);
   remapGeometryUvs(handGeo, 0.45, 0.55, 0.64, 0.78);
 
   return {
     armGeo,
     handGeo,
-    handPos: new THREE.Vector3(side * -0.012, -0.272, 0.268),
+    handPos: new THREE.Vector3(side * -0.012, -0.306, 0.296),
   };
 }
 
@@ -388,7 +388,7 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
     return geo;
   };
 
-  const scaleH = 1.48;
+  const scaleH = 1.66;
   const torsoGeo = trackGeo(createSeatedTorsoGeometry(seatTopY, scaleH));
   const torsoMesh = new THREE.Mesh(torsoGeo, material);
   torsoMesh.castShadow = true;
@@ -398,7 +398,7 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   // Articulated 3D arms tucked smoothly into the upper torso slope & resting on lap
   const createArm = (side: -1 | 1): THREE.Group => {
     const armPivot = new THREE.Group();
-    armPivot.position.set(side * 0.156, seatTopY + 0.418, -0.05);
+    armPivot.position.set(side * 0.176, seatTopY + 0.465, -0.055);
     torsoGroup.add(armPivot);
 
     const { armGeo, handGeo, handPos } = buildSculptedArmGeometry(side);
@@ -425,9 +425,9 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   const rightArmPivot = createArm(1);
 
   // Chunky Miruo legs & broad flat-soled shoes emerging cleanly beneath the folded dress hem
-  const legRadius = 0.075;
+  const legRadius = 0.08;
   const thighShaftLen = 0.22;
-  const shinShaftLen = 0.33;
+  const shinShaftLen = 0.36;
 
   const thighGeo = trackGeo(new THREE.CapsuleGeometry(legRadius, thighShaftLen, 14, 26));
   remapGeometryUvs(thighGeo, 0.45, 0.55, 0.64, 0.78);
@@ -437,9 +437,9 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
 
   const shoeGeo = trackGeo(buildSculptedShoeGeometry());
 
-  const kneeY = seatTopY + 0.044;
+  const kneeY = seatTopY + 0.048;
   const kneeZ = 0.405;
-  const legOffsetX = 0.084;
+  const legOffsetX = 0.086;
 
   const createFoldedLeg = (side: -1 | 1): THREE.Group => {
     const x = side * legOffsetX;
