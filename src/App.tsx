@@ -1102,17 +1102,13 @@ export default function App() {
               isLiveMode ? 'pb-1 sm:pb-2' : 'pb-4 sm:pb-8'
             }`}
           >
-            {isLiveMode ? (
-              <MiruoPresence
-                state={mascotState}
-                liveMode={isLiveMode}
-                compactLive={liveSurface === 'keyboard'}
-                isListening={isListening || liveState === 'speaking'}
-                audioLevel={audioLevel}
-              />
-            ) : (
-              <MiniChairPresence />
-            )}
+            <MiruoPresence
+              state={mascotState}
+              liveMode={isLiveMode}
+              compactLive={isLiveMode && liveSurface === 'keyboard'}
+              isListening={isListening || liveState === 'speaking'}
+              audioLevel={audioLevel}
+            />
 
             {/* Greeting smoothly clears and collapses away when entering Live Focus */}
             <div
@@ -1120,7 +1116,7 @@ export default function App() {
               className={`grid w-full transition-[grid-template-rows,opacity,transform,margin] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                 isLiveMode
                   ? 'pointer-events-none mt-0 grid-rows-[0fr] -translate-y-2 opacity-0'
-                  : 'mt-2 grid-rows-[1fr] translate-y-0 opacity-100 sm:mt-3'
+                  : 'mt-4 grid-rows-[1fr] translate-y-0 opacity-100 sm:mt-6'
               }`}
             >
               <div className="overflow-hidden">

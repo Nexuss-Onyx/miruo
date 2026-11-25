@@ -13,7 +13,7 @@ interface MiniChairPresenceProps {
 }
 
 const COMPACT_CAMERA_POS = new THREE.Vector3(0.15, 0.72, 2.02);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.18, 0.78, 1.78);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.24, 1.05, 4.45);
 const TARGET_POS = new THREE.Vector3(0, 0.46, 0.02);
 
 function detectSoftwareWebGl(): boolean {
@@ -69,8 +69,11 @@ export function MiniChairPresence({
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(fullScreen ? 30 : 32, width / height, 0.1, 20);
+    const camera = new THREE.PerspectiveCamera(fullScreen ? 36 : 32, width / height, 0.1, 20);
     camera.position.copy(fullScreen ? FULLSCREEN_CAMERA_POS : COMPACT_CAMERA_POS);
+    if (fullScreen) {
+      camera.setViewOffset(width, height, 0, Math.round(height * 0.12), width, height);
+    }
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(TARGET_POS);
@@ -78,7 +81,7 @@ export function MiniChairPresence({
     controls.dampingFactor = 0.08;
     controls.enableZoom = fullScreen;
     controls.minDistance = 1.2;
-    controls.maxDistance = 4.6;
+    controls.maxDistance = 7.0;
     controls.enablePan = false;
     controls.minPolarAngle = 0.25;
     controls.maxPolarAngle = Math.PI * 0.48;
@@ -354,7 +357,18 @@ export function MiniChairPresence({
       const nextWidth = Math.max(entry.contentRect.width, 64);
       const nextHeight = Math.max(entry.contentRect.height, 64);
       camera.aspect = nextWidth / nextHeight;
-      camera.updateProjectionMatrix();
+      if (fullScreen) {
+        camera.setViewOffset(
+          nextWidth,
+          nextHeight,
+          0,
+          Math.round(nextHeight * 0.12),
+          nextWidth,
+          nextHeight,
+        );
+      } else {
+        camera.updateProjectionMatrix();
+      }
       renderer.setSize(nextWidth, nextHeight);
       if (isSoftwareGl) {
         renderer.render(scene, camera);
