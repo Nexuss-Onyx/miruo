@@ -24,6 +24,7 @@ import {
 import {
   applyIncomingMemorySnapshot,
   applyIncomingPueSnapshot,
+  applyTheme,
   buildHierarchicalContextPayload,
   commitClientExperienceTurns,
   createMessageId,
@@ -31,13 +32,16 @@ import {
   formatMessageTime,
   getClientMemorySessionId,
   getClientTimeContext,
+  getSystemTheme,
   getTimeAwareGreeting,
   groupMessagesByDay,
+  loadSavedThemeOverride,
   loadTheme,
   loadThread,
   saveTheme,
   saveThread,
   searchMessages,
+  subscribeToSystemTheme,
   syncClientMemoryInBackground,
   type ChatMessage,
   type MessageAttachment,
@@ -288,8 +292,16 @@ export default function App() {
   }, [messages]);
 
   useEffect(() => {
-    saveTheme(theme);
+    applyTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    return subscribeToSystemTheme((systemTheme) => {
+      if (!loadSavedThemeOverride()) {
+        setTheme(systemTheme);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     saveEnabledConnectors(enabledConnectors);
@@ -761,7 +773,12 @@ export default function App() {
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    setTheme((prev) => {
+      const next: ThemePolarity = prev === 'dark' ? 'light' : 'dark';
+      const systemTheme = getSystemTheme();
+      saveTheme(next === systemTheme ? null : next);
+      return next;
+    });
   }, []);
 
   const greeting = useMemo(() => getTimeAwareGreeting(), []);

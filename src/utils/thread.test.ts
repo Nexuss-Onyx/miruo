@@ -7,6 +7,7 @@ import {
   groupMessagesByDay,
   mergeTranscriptText,
   parseStoredThread,
+  resolveThemePreference,
   searchMessages,
   type ChatMessage,
 } from './thread';
@@ -113,4 +114,12 @@ test('mergeTranscriptText composes spoken segments naturally with spacing and pu
   assert.equal(mergeTranscriptText('hello', 'world'), 'hello world');
   assert.equal(mergeTranscriptText('hello ', 'world'), 'hello world');
   assert.equal(mergeTranscriptText('hello', ', miruo'), 'hello, miruo');
+});
+
+test('resolveThemePreference follows system theme unless an explicit override is saved', () => {
+  assert.equal(resolveThemePreference({ savedTheme: null, systemPrefersDark: true }), 'dark');
+  assert.equal(resolveThemePreference({ savedTheme: null, systemPrefersDark: false }), 'light');
+  assert.equal(resolveThemePreference({ savedTheme: 'unknown', systemPrefersDark: false }), 'light');
+  assert.equal(resolveThemePreference({ savedTheme: 'light', systemPrefersDark: true }), 'light');
+  assert.equal(resolveThemePreference({ savedTheme: 'dark', systemPrefersDark: false }), 'dark');
 });
