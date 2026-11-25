@@ -6,6 +6,7 @@ import {
   Contrast,
   Copy,
   Ear,
+  Mic,
   Pause,
   RotateCcw,
   Search,
@@ -967,6 +968,21 @@ export default function App() {
             className="absolute right-4 top-4 z-30 inline-flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 backdrop-blur-sm transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
           >
             <X size={18} strokeWidth={2} />
+          </button>
+
+          {/* Center-aligned voice record icon — top center */}
+          <button
+            type="button"
+            onClick={handleListenPrimaryAction}
+            disabled={listenManager.recorderState === 'stopping'}
+            aria-label={isListenActivelyRecording ? 'Recording in progress' : 'Voice record'}
+            className={`absolute left-1/2 top-4 z-30 inline-flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full backdrop-blur-sm transition-all ${
+              isListenActivelyRecording
+                ? 'animate-pulse text-red-500 dark:text-red-400'
+                : 'text-zinc-400 hover:bg-zinc-950/[0.08] hover:text-zinc-600 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
+            }`}
+          >
+            <Mic size={18} strokeWidth={2} />
           </button>
 
           {/* Prominent Play + small Voice Listen control & machined category pills below the 3D scene */}
