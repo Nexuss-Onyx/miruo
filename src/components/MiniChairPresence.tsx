@@ -12,9 +12,9 @@ interface MiniChairPresenceProps {
   fullScreen?: boolean;
 }
 
-const COMPACT_CAMERA_POS = new THREE.Vector3(0.14, 0.66, 1.46);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.18, 0.78, 1.64);
-const TARGET_POS = new THREE.Vector3(0, 0.48, 0.02);
+const COMPACT_CAMERA_POS = new THREE.Vector3(0.15, 0.72, 2.02);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.18, 0.78, 1.78);
+const TARGET_POS = new THREE.Vector3(0, 0.46, 0.02);
 
 function detectSoftwareWebGl(): boolean {
   const canvas = document.createElement('canvas');
@@ -428,8 +428,8 @@ export function MiniChairPresence({
 
   const sizeClass =
     liveMode && compactLive
-      ? 'h-[clamp(4.25rem,11dvh,5.5rem)] w-[clamp(4.25rem,11dvh,5.5rem)]'
-      : 'h-[clamp(5.25rem,14dvh,7rem)] w-[clamp(5.25rem,14dvh,7rem)]';
+      ? 'h-[clamp(6.5rem,17dvh,9rem)] w-[clamp(6.5rem,17dvh,9rem)]'
+      : 'h-[min(52vw,clamp(9.25rem,27dvh,13.5rem))] w-[min(52vw,clamp(9.25rem,27dvh,13.5rem))]';
 
   return (
     <div
