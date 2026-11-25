@@ -998,6 +998,7 @@ export default function App() {
               listenManager.setPinnedSessionId(sid);
               setShow3DChair(false);
               setIsHomeView(false);
+              handleOpenInspector(sid);
             }}
           />
 
