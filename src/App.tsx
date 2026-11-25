@@ -4,7 +4,7 @@ import {
   Check,
   Contrast,
   Copy,
-  FileAudio,
+  Ear,
   RotateCcw,
   Search,
   X,
@@ -943,15 +943,10 @@ export default function App() {
               type="button"
               onClick={() => setIsListenLibraryOpen(true)}
               aria-label="Open Listen sessions library"
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap text-zinc-700 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
+              title="Sessions"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
             >
-              <FileAudio className="h-[15px] w-[15px]" strokeWidth={1.75} />
-              <span>Sessions</span>
-              {listenManager.sessions.length > 0 && (
-                <span className="font-mono-code text-[11px] text-zinc-500 dark:text-zinc-400">
-                  {listenManager.sessions.length}
-                </span>
-              )}
+              <Ear className="h-[17px] w-[17px]" strokeWidth={1.75} />
             </button>
           )}
 
