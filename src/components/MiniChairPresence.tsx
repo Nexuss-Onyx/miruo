@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildMiniChair, createContactShadowTexture } from '../lib/chair3d';
+import { buildMiniChair, buildMiniTable, createContactShadowTexture } from '../lib/chair3d';
 import { createMiruoSurfaceTexture } from '../lib/mascotTexture';
 import { buildSeatedMiruoMascot } from '../lib/seatedMascot3d';
 
@@ -98,10 +98,10 @@ export function MiniChairPresence({
     keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 10;
-    keyLight.shadow.camera.left = -1.2;
-    keyLight.shadow.camera.right = 1.2;
-    keyLight.shadow.camera.top = 1.3;
-    keyLight.shadow.camera.bottom = -1.1;
+    keyLight.shadow.camera.left = -1.5;
+    keyLight.shadow.camera.right = 1.5;
+    keyLight.shadow.camera.top = 1.5;
+    keyLight.shadow.camera.bottom = -1.4;
     keyLight.shadow.bias = -0.0004;
     keyLight.shadow.normalBias = 0.018;
     scene.add(keyLight);
@@ -160,6 +160,41 @@ export function MiniChairPresence({
     // Larger seated Miruo sitting on the chair with folded dangling legs above the floor
     const mascot = buildSeatedMiruoMascot(0.22);
     chair.upperGroup.add(mascot.root);
+
+    // Discussion add-ons: rounded-square pedestal table in front of Miruo
+    // flanked by two exact duplicates of the current mini chair
+    const tablePosZ = 0.57;
+    const table = buildMiniTable();
+    table.root.scale.setScalar(0.42);
+    table.root.position.set(0, 0, tablePosZ);
+    scene.add(table.root);
+
+    const tableContactGeo = new THREE.PlaneGeometry(0.54, 0.54);
+    const tableContactMat = new THREE.MeshBasicMaterial({
+      map: contactTexture,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.36,
+    });
+    const tableContactMesh = new THREE.Mesh(tableContactGeo, tableContactMat);
+    tableContactMesh.rotation.x = -Math.PI / 2;
+    tableContactMesh.position.set(0, 0.002, tablePosZ);
+    scene.add(tableContactMesh);
+
+    const duplicatedChairs = [-1, 1].map((side) => {
+      const guestChair = buildMiniChair('grey');
+      guestChair.root.scale.setScalar(0.42);
+      guestChair.root.position.set(side * 0.475, 0, tablePosZ);
+      guestChair.root.rotation.y = -side * Math.PI * 0.47;
+      scene.add(guestChair.root);
+
+      const guestContactMesh = new THREE.Mesh(chairContactGeo, chairContactMat);
+      guestContactMesh.rotation.x = -Math.PI / 2;
+      guestContactMesh.position.set(side * 0.475, 0.002, tablePosZ);
+      scene.add(guestContactMesh);
+
+      return guestChair;
+    });
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -410,12 +445,16 @@ export function MiniChairPresence({
       controls.removeEventListener('change', handleControlChange);
       controls.dispose();
       chair.dispose();
+      table.dispose();
+      duplicatedChairs.forEach((guestChair) => guestChair.dispose());
       mascot.dispose();
       activeMascotTexture?.dispose();
       shadowFloorGeo.dispose();
       shadowFloorMat.dispose();
       chairContactGeo.dispose();
       chairContactMat.dispose();
+      tableContactGeo.dispose();
+      tableContactMat.dispose();
       seatContactGeo.dispose();
       seatContactMat.dispose();
       contactTexture.dispose();

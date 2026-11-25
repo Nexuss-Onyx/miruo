@@ -17,6 +17,11 @@ export interface ChairAssembly {
   dispose: () => void;
 }
 
+export interface TableAssembly {
+  root: THREE.Group;
+  dispose: () => void;
+}
+
 function createRoundedRectShape(width: number, height: number, radius: number): THREE.Shape {
   const hw = width / 2;
   const hh = height / 2;
@@ -309,4 +314,99 @@ export function applyChairFinish(materials: ChairMaterials, finish: ChairFinish)
     materials.base.color.setHex(0x6c7782);
     materials.wheel.color.setHex(0x5c6670);
   }
+}
+
+/**
+ * Builds the rounded-square pedestal discussion table matching the reference:
+ * - Soft beveled cool-grey/off-white square tabletop
+ * - Sturdy central cylindrical neutral-grey pedestal column
+ * - Rounded-square chunky pedestal base resting flush on y = 0
+ * Scaled in the same local units as buildMiniChair so both scale together cleanly.
+ */
+export function buildMiniTable(): TableAssembly {
+  const root = new THREE.Group();
+  root.name = 'MiniTableRoot';
+
+  const topMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0xdcdddf,
+    roughness: 0.48,
+    metalness: 0.02,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.5,
+    sheen: 0.1,
+    sheenRoughness: 0.8,
+    sheenColor: new THREE.Color(0xf1f5f9),
+  });
+
+  const pedestalMaterial = new THREE.MeshStandardMaterial({
+    color: 0x73777d,
+    roughness: 0.54,
+    metalness: 0.06,
+  });
+
+  const disposableGeometries: THREE.BufferGeometry[] = [];
+  const trackGeo = <T extends THREE.BufferGeometry>(geo: T): T => {
+    disposableGeometries.push(geo);
+    return geo;
+  };
+
+  // 1. Rounded-square chunky pedestal base resting flush on y = 0 (total thickness = 0.135)
+  const baseShape = createRoundedRectShape(0.6, 0.6, 0.14);
+  const baseGeo = trackGeo(
+    new THREE.ExtrudeGeometry(baseShape, {
+      depth: 0.055,
+      steps: 1,
+      curveSegments: 24,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.045,
+      bevelSegments: 8,
+    }),
+  );
+  baseGeo.center();
+  const baseMesh = new THREE.Mesh(baseGeo, pedestalMaterial);
+  baseMesh.rotation.x = Math.PI / 2;
+  baseMesh.position.y = 0.0675;
+  baseMesh.castShadow = true;
+  baseMesh.receiveShadow = true;
+  root.add(baseMesh);
+
+  // 2. Central cylindrical pedestal column spanning base to tabletop underside
+  const columnHeight = 0.69;
+  const columnGeo = trackGeo(new THREE.CylinderGeometry(0.155, 0.165, columnHeight, 32));
+  const columnMesh = new THREE.Mesh(columnGeo, pedestalMaterial);
+  columnMesh.position.y = 0.09 + columnHeight * 0.5;
+  columnMesh.castShadow = true;
+  columnMesh.receiveShadow = true;
+  root.add(columnMesh);
+
+  // 3. Thick beveled rounded-square tabletop (1.27 x 1.27 total footprint, top at y = 0.92)
+  const topShape = createRoundedRectShape(1.16, 1.16, 0.14);
+  const topGeo = trackGeo(
+    new THREE.ExtrudeGeometry(topShape, {
+      depth: 0.07,
+      steps: 1,
+      curveSegments: 24,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.055,
+      bevelSegments: 10,
+    }),
+  );
+  topGeo.center();
+  const topMesh = new THREE.Mesh(topGeo, topMaterial);
+  topMesh.rotation.x = Math.PI / 2;
+  topMesh.position.y = 0.845;
+  topMesh.castShadow = true;
+  topMesh.receiveShadow = true;
+  root.add(topMesh);
+
+  return {
+    root,
+    dispose: () => {
+      disposableGeometries.forEach((geo) => geo.dispose());
+      topMaterial.dispose();
+      pedestalMaterial.dispose();
+    },
+  };
 }
