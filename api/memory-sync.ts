@@ -1,13 +1,25 @@
 import {
   ApiHttpError,
+  applyMiruoPueCorrection,
   syncMiruoMemory,
   type MemorySyncRequestBody,
+  type PueCorrectionRequestBody,
 } from '../src/server/miruoApi.js';
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    const body = (await request.json().catch(() => ({}))) as MemorySyncRequestBody;
-    const result = await syncMiruoMemory(body);
+    const url = new URL(request.url);
+    const isPueCorrection =
+      url.searchParams.get('mode') === 'pue-correction' ||
+      url.pathname.endsWith('/pue-correction');
+    const body = await request.json().catch(() => ({}));
+
+    if (isPueCorrection) {
+      const result = await applyMiruoPueCorrection(body as PueCorrectionRequestBody);
+      return Response.json(result, { status: 200 });
+    }
+
+    const result = await syncMiruoMemory(body as MemorySyncRequestBody);
     return Response.json(result, { status: 200 });
   } catch (err) {
     if (err instanceof ApiHttpError) {

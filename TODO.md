@@ -83,16 +83,16 @@ All post-transcription understanding—contextual chunk boundary detection, stru
 ## Phase 3 (L3) — `gemini-3.5-transcribe-live` Streaming & Incremental Segment Pipeline
 **Goal:** Continuously transcribe incoming audio in real time and backfill/retry failed technical segments exclusively via `gemini-3.5-transcribe-live` over Gemini Live API (`LSN-05`, `LSN-06`, `LSN-07`, `LSN-18`).
 
-- [ ] **3.1 Listen Transcription TPM Pacer & Session Manager (`src/listen/transcriptionRouter.ts`)**
+- [x] **3.1 Listen Transcription TPM Pacer & Session Manager (`src/listen/transcriptionRouter.ts`)**
   - Enforce **exclusive** use of `gemini-3.5-transcribe-live` (`WSS BidiGenerateContent`, Unlimited RPM, Unlimited RPD, `20K TPM`) across both live streaming and segment recovery — strictly prohibiting `gemini-3.5-transcribe`.
   - Track sliding 60-second audio/text token throughput against the `20K TPM` cap, throttling backfill segments when live capture approaches the ceiling and rotating Live WebSocket sessions cleanly with stitched `sessionOffsetMs` timestamps so zero speech is dropped.
-- [ ] **3.2 Dual-Path Transcription Endpoints (`server.ts`, `src/server/listenApi.ts`, `api/listen.ts`)**
+- [x] **3.2 Dual-Path Transcription Endpoints (`server.ts`, `src/server/listenApi.ts`, `api/listen.ts`)**
   - **Node Runtime (`server.ts`):** Add WebSocket endpoint `/listen-transcribe` streaming 16kHz PCM frames to `gemini-3.5-transcribe-live` (`BidiGenerateContent` with `inputAudioTranscription`), returning timestamped `TranscriptPassage` deltas, confidence/uncertainty flags, and non-identifying speaker turn markers (`Speaker 1`, `Speaker 2`).
   - **Stateless / Segment Retry Path (`POST /api/listen` action router in `api/listen.ts` to preserve Vercel's 12-function budget):** Support `action: 'live_token'` (ephemeral token locked to `gemini-3.5-transcribe-live` for client-direct Live API streaming on Vercel) and `action: 'transcribe_segment'` (retry/backfill individual persisted `AudioSegmentRecord` blobs via `gemini-3.5-transcribe-live` Live session).
   - Ensure uncertain/noisy audio regions are explicitly tagged `confidence: 'uncertain'` and never promoted as verified facts.
-- [ ] **3.3 Incremental Segment Retry & Reconciliation Queue (`src/listen/pipelineQueue.ts`)**
+- [x] **3.3 Incremental Segment Retry & Reconciliation Queue (`src/listen/pipelineQueue.ts`)**
   - Maintain an idempotent job queue tracking each segment (`segId`) and chunk (`chunkId`) so failed transcriptions retry cleanly within the `20K TPM` budget without duplicating passages or shifting timestamps.
-- [ ] **3.4 Unit Tests (`src/listen/transcription.test.ts`)**
+- [x] **3.4 Unit Tests (`src/listen/transcription.test.ts`)**
   - Verify exclusive `gemini-3.5-transcribe-live` model selection (asserting `gemini-3.5-transcribe` is never invoked), `20K TPM` sliding-window pacing/throttling, timestamp continuity across WebSocket rollovers, and segment retry idempotency.
 
 ---

@@ -61,6 +61,10 @@ import {
 import type { MemoryStoreSnapshot } from './src/memory/store.js';
 import type { PueRepositorySnapshot } from './src/pue/transport.js';
 import {
+  attachListenTranscriptionSocket,
+  handleListenActionRequest,
+} from './src/server/listenApi.js';
+import {
   estimateAudioChunkTokens,
   estimateTextTokens,
   FRONTIER_TIER_MODELS,
@@ -254,6 +258,21 @@ async function createServer() {
     }
   });
 
+  app.post('/api/listen', async (req, res) => {
+    try {
+      const result = await handleListenActionRequest(req.body || {});
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Unable to process Listen transcription request.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
   app.get('/api/composio/categories', async (_req, res) => {
     if (!isComposioConfigured()) {
       res.json({ configured: false, categories: [] });
@@ -426,7 +445,11 @@ async function createServer() {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (req, res, next) => {
-      if (req.path.startsWith('/api') || req.path.startsWith('/live')) {
+      if (
+        req.path.startsWith('/api') ||
+        req.path.startsWith('/live') ||
+        req.path.startsWith('/listen-transcribe')
+      ) {
         return next();
       }
       res.sendFile(path.join(distDir, 'index.html'));
@@ -434,7 +457,38 @@ async function createServer() {
   }
 
   const httpServer = http.createServer(app);
-  const wss = new WebSocketServer({ server: httpServer, path: '/live' });
+  const wss = new WebSocketServer({ noServer: true });
+  const listenWss = new WebSocketServer({ noServer: true });
+
+  listenWss.on('connection', (clientWs) => {
+    attachListenTranscriptionSocket(clientWs);
+  });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname === '/live') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+      return;
+    }
+
+    if (pathname === '/listen-transcribe') {
+      listenWss.handleUpgrade(request, socket, head, (ws) => {
+        listenWss.emit('connection', ws, request);
+      });
+      return;
+    }
+
+    socket.destroy();
+  });
 
   wss.on('connection', (clientWs) => {
     let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
