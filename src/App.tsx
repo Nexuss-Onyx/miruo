@@ -959,6 +959,16 @@ export default function App() {
         <div className="relative flex h-full w-full flex-1 items-center justify-center overflow-hidden">
           <MiniChairPresence fullScreen />
 
+          {/* Minimal X close button — top-right */}
+          <button
+            type="button"
+            onClick={() => setShow3DChair(false)}
+            aria-label="Close 3D view"
+            className="absolute right-4 top-4 z-30 inline-flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 backdrop-blur-sm transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
+          >
+            <X size={18} strokeWidth={2} />
+          </button>
+
           {/* Prominent Play + small Voice Listen control & machined category pills below the 3D scene */}
           <div className="pointer-events-none fixed inset-x-0 top-[55%] z-20 flex flex-col items-center gap-6 px-4">
             <button
