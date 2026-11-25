@@ -1,5 +1,5 @@
 /**
- * Under-the-hood RPM, TPM, and RPD aware tiered model router for Lucy AI.
+ * Under-the-hood RPM, TPM, and RPD aware tiered model router for MIRUO.
  * Always selects the highest-capability tier (Gemini 3.8 Live by default) and
  * only steps down to a smaller capable tier when a quota is about to be exceeded
  * or when an unexpected upstream rate-limit/error occurs.
@@ -254,7 +254,7 @@ export class TieredRateAwareRouter {
 
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
-  // Conservative estimate for Ethiopic UTF-8 / mixed text + prompt framing
+  // Conservative estimate for multilingual UTF-8 text + prompt framing
   return Math.max(16, Math.ceil(text.length * 0.75));
 }
 

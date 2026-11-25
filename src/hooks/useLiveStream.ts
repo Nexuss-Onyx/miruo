@@ -15,8 +15,8 @@ import {
   downsampleFloat32,
   float32ToPcm16Base64,
   pcm16Base64ToFloat32,
-} from '../../lucy-ai/src/lib/audio';
-import { mapRmsToVoiceEnergy } from '../../lucy-ai/src/lib/orbMath';
+} from '../lib/audio';
+import { mapRmsToVoiceEnergy } from '../lib/orbMath';
 import type { MemoryStoreSnapshot } from '../memory/store';
 import type { PueRepositorySnapshot } from '../pue/transport';
 import type { MicStatus } from './useVoiceListener';
@@ -560,7 +560,7 @@ export function useLiveStream({
     return false;
   }, []);
 
-  const connectViaLucyWebSocket = useCallback(
+  const connectViaLiveWebSocket = useCallback(
     async (
       opts: {
         withMic: boolean;
@@ -1274,7 +1274,7 @@ export function useLiveStream({
       if (myGen !== sessionGenerationRef.current) return;
 
       if (useWs) {
-        const wsConnected = await connectViaLucyWebSocket(opts, myGen, micPromise);
+        const wsConnected = await connectViaLiveWebSocket(opts, myGen, micPromise);
         if (wsConnected || myGen !== sessionGenerationRef.current) {
           return;
         }
@@ -1284,7 +1284,7 @@ export function useLiveStream({
     },
     [
       connectViaEphemeralToken,
-      connectViaLucyWebSocket,
+      connectViaLiveWebSocket,
       detectLiveWsSupport,
       startMicPipeline,
     ],

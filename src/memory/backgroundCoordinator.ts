@@ -26,7 +26,7 @@ import {
   type BackgroundLlmCaller,
   type WorkerRuntimeOptions,
 } from './workers.js';
-import type { TierModelConfig, TieredRateAwareRouter } from '../../lucy-ai/src/lib/rateRouter.js';
+import type { TierModelConfig, TieredRateAwareRouter } from '../lib/rateRouter.js';
 
 import type { UnderstandingContext } from '../pue/contracts.js';
 

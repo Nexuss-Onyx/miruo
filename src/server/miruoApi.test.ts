@@ -15,7 +15,7 @@ import {
   loadMiruoPersonaPrompt,
 } from './miruoApi';
 import { prepareServerTurnContext, runServerMemorySync } from '../memory/serverMemory';
-import { FRONTIER_TIER_MODELS, TieredRateAwareRouter } from '../../lucy-ai/src/lib/rateRouter';
+import { FRONTIER_TIER_MODELS, TieredRateAwareRouter } from '../lib/rateRouter';
 
 test('loadMiruoPersonaPrompt loads MIRUO_PERSONA.md with natural mirroring and show-dont-tell rules', () => {
   const persona = loadMiruoPersonaPrompt();

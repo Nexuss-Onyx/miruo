@@ -11,7 +11,7 @@ export interface CircularMorphParams {
 /**
  * Maps raw PCM RMS amplitude [0, 1] to perceptual vocal strength [0, 1]
  * with a soft ambient noise gate so silence stays calm while speech drives
- * prominent circular morphing.
+ * responsive energy animation.
  */
 export function mapRmsToVoiceEnergy(rms: number): number {
   if (!Number.isFinite(rms) || rms <= 0.006) {
@@ -38,12 +38,10 @@ export function computeCircularMorphRadius({
   }
   const clampedEnergy = Math.min(1, Math.max(0, energy));
 
-  // Calm baseline circular drift when idle/silent
   const calmDrift =
     Math.sin(angle * 2 + phase * 0.75) * 1.1 +
     Math.cos(angle * 3 - phase * 0.55) * 0.85;
 
-  // Prominent circular ChatGPT-style multi-harmonic wavelength deformation driven by voice strength
   const strengthWave =
     clampedEnergy *
     (Math.sin(angle * 2 + phase * 1.15) * 8.5 +
@@ -55,8 +53,8 @@ export function computeCircularMorphRadius({
 }
 
 /**
- * Computes the phase speed per animation frame based on current orb state
- * and vocal strength so stronger speech noticeably energizes circular motion.
+ * Computes the phase speed per animation frame based on current live state
+ * and vocal strength.
  */
 export function computePhaseSpeed(
   state: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking',

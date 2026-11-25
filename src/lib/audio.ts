@@ -1,5 +1,5 @@
 /**
- * Pure PCM-16 little-endian audio conversion utilities for Gemini Live API.
+ * Pure PCM-16 little-endian audio conversion utilities for Live audio streaming.
  * Input microphone stream is 16kHz mono PCM; model output audio is 24kHz mono PCM.
  */
 
@@ -60,7 +60,7 @@ export function computeRmsAmplitude(samples: Float32Array): number {
 
 /**
  * Downsamples Float32 audio from a source sample rate (e.g. 48000Hz) to 16000Hz
- * using linear averaging so mic input always matches Gemini Live's 16kHz requirement.
+ * using linear averaging so mic input always matches the 16kHz live stream requirement.
  */
 export function downsampleFloat32(
   input: Float32Array,

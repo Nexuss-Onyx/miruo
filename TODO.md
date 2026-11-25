@@ -1,8 +1,8 @@
 # MIRUO Listen — Personal Audio Memory & Retrieval System Engineering Roadmap
 
 > **Reference Spec:** `SPECS/Listen.md` (v1.0)  
-> **Live Audio Rate-Limit Baseline:** `public/assets/aistudio/Gemini_Live_API_voice_model_rate_limits_c0bccbf3.md`  
-> **Text-Out Summarization Rate-Limit Baseline:** `public/assets/aistudio/Gemini_rate_limits_by_model_ac388bd8.md`  
+> **Live Audio Rate-Limit Baseline:** `SPECS/rate-limits-live.md`  
+> **Text-Out Summarization Rate-Limit Baseline:** `SPECS/rate-limits-text.md`  
 > **v2/v3 Baseline (Completed):** `SPECS/hiercherical-memory.md`, `SPECS/Personal_Uderstanding_Engine.md` (`src/memory/*`, `src/pue/*`)  
 > **Architecture & Build Policy:** Incremental, zero-audio-loss engineering across 7 phases. Preserve MIRUO's monochrome chromium design language, keep `MIRUO_PERSONA.md` intact as the conversational constitution, and keep Vercel `api/*.ts` within the 12-function limit (`NodeNext` ESM). Every phase must pass `npx --yes tsx --test`, `vite build`, and `tsc --noEmit` before starting the next phase.
 

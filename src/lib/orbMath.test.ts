@@ -37,7 +37,6 @@ test('computeCircularMorphRadius is seamless at 0 and 2π and scales displacemen
   });
   assert.ok(Math.abs(rStart - rEnd) < 1e-9, 'Contour must close seamlessly at 2π');
 
-  // Measure peak deviation from baseRadius across samples for calm vs loud voice
   let maxCalmDelta = 0;
   let maxLoudDelta = 0;
   for (let i = 0; i < 36; i++) {

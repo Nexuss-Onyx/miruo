@@ -18,7 +18,7 @@ import {
   FRONTIER_TIER_MODELS,
   TieredRateAwareRouter,
   type TierModelConfig,
-} from '../../lucy-ai/src/lib/rateRouter.js';
+} from '../lib/rateRouter.js';
 import type { CoordinatorTurnInput } from '../memory/backgroundCoordinator.js';
 import {
   applyServerPueCorrection,
@@ -343,7 +343,7 @@ export function createServerGenAIClient(
     ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'miruo-server',
       },
     },
   });
@@ -1242,7 +1242,7 @@ export function buildOrderedLiveModelCandidates(options: {
   const excludeModels = options.excludeModels ?? new Set<string>();
   const cycleStep = typeof options.cycleStep === 'number' ? options.cycleStep : 0;
 
-  // Build ordered tier sequence using Lucy AI's TieredRateAwareRouter
+  // Build ordered tier sequence using MIRUO's TieredRateAwareRouter
   const orderedTiers: TierModelConfig[] = [];
   const usedTierIds = new Set<string>(excludeIds);
 

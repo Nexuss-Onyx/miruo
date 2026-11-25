@@ -50,7 +50,7 @@ import {
   estimateTextTokens,
   type TierModelConfig,
   type TieredRateAwareRouter,
-} from '../../lucy-ai/src/lib/rateRouter.js';
+} from '../lib/rateRouter.js';
 
 export type BackgroundWorkerName =
   | 'experience_extractor'

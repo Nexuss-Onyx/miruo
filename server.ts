@@ -65,7 +65,7 @@ import {
   estimateTextTokens,
   FRONTIER_TIER_MODELS,
   type TierModelConfig,
-} from './lucy-ai/src/lib/rateRouter.js';
+} from './src/lib/rateRouter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
