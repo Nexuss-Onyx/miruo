@@ -6,12 +6,14 @@ import {
   Contrast,
   Copy,
   Ear,
+  Pause,
   RotateCcw,
   Search,
   X,
 } from 'lucide-react';
 import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
 import { MiniChairPresence } from './components/MiniChairPresence';
+import { PlayVoiceIcon } from './components/PlayVoiceIcon';
 import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
@@ -918,16 +920,90 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleEsc);
   }, [show3DChair]);
 
-  if (show3DChair) {
-    return (
-      <div className="fixed inset-0 flex w-full items-center justify-center overflow-hidden bg-[#dfe2e6] dark:bg-[#060607]">
-        <MiniChairPresence fullScreen />
-      </div>
-    );
-  }
+  const isListenActivelyRecording =
+    isListenRecordingActive && listenManager.recorderState === 'recording';
+  const isListenPaused =
+    isListenRecordingActive && listenManager.recorderState === 'paused';
+
+  const handleListenPrimaryAction = () => {
+    if (isListenActivelyRecording) {
+      void listenManager.pauseListenSession();
+      return;
+    }
+    if (isListenPaused) {
+      void listenManager.resumeListenSession();
+      return;
+    }
+    if (!isListenRecordingActive) {
+      setIsListenActivationOpen(true);
+    }
+  };
 
   return (
     <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
+      {show3DChair ? (
+        <div className="relative flex h-full w-full flex-1 items-center justify-center overflow-hidden">
+          <MiniChairPresence fullScreen />
+
+          {/* Prominent Play + small Voice Listen control positioned below the 3D scene */}
+          <div className="pointer-events-none fixed inset-x-0 top-[56%] z-20 flex flex-col items-center gap-5 px-4">
+            <button
+              type="button"
+              onClick={handleListenPrimaryAction}
+              disabled={listenManager.recorderState === 'stopping'}
+              aria-label={
+                isListenActivelyRecording
+                  ? 'Pause Listen recording'
+                  : isListenPaused
+                    ? 'Resume Listen recording'
+                    : 'Start Listen recording'
+              }
+              title={
+                isListenActivelyRecording
+                  ? 'Pause recording'
+                  : isListenPaused
+                    ? 'Resume recording'
+                    : 'Start recording'
+              }
+              className={`chrome-button-primary pointer-events-auto relative inline-flex h-[72px] w-[72px] cursor-pointer items-center justify-center rounded-full shadow-[0_14px_34px_-12px_rgba(9,9,11,0.45)] transition-transform duration-200 hover:scale-[1.04] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50 dark:shadow-[0_18px_40px_-14px_rgba(0,0,0,0.9)] ${
+                isListenActivelyRecording
+                  ? 'ring-2 ring-zinc-950/25 ring-offset-4 ring-offset-[#dfe2e6] dark:ring-white/30 dark:ring-offset-[#060607]'
+                  : ''
+              }`}
+            >
+              {isListenActivelyRecording && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-zinc-950/15 dark:bg-white/15"
+                />
+              )}
+              {isListenActivelyRecording ? (
+                <Pause className="relative h-7 w-7 fill-current" strokeWidth={1.8} />
+              ) : (
+                <PlayVoiceIcon className="relative h-9 w-9 translate-x-[1px]" />
+              )}
+            </button>
+
+            {isListenRecordingActive && listenManager.activeSession && (
+              <div className="pointer-events-auto w-full max-w-[740px]">
+                <ListenRecordingBanner
+                  session={listenManager.activeSession}
+                  recorderState={listenManager.recorderState}
+                  activeDurationMs={listenManager.activeDurationMs}
+                  audioLevel={listenManager.audioLevel}
+                  segmentCount={listenManager.segmentCount}
+                  passages={listenManager.liveTranscriptPassages}
+                  interimText={listenManager.interimTranscriptText}
+                  onPause={() => void listenManager.pauseListenSession()}
+                  onResume={() => void listenManager.resumeListenSession()}
+                  onStop={() => void listenManager.stopListenSession()}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Subtle architectural monochrome surface sheen */}
       <div
         aria-hidden="true"
@@ -1441,6 +1517,8 @@ export default function App() {
               />
             </div>
           </div>
+        </>
+      )}
         </>
       )}
 
