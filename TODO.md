@@ -1,112 +1,175 @@
-# MIRUO v3 — Personal Understanding Engine (PUE) Engineering Roadmap
+# MIRUO Listen — Personal Audio Memory & Retrieval System Engineering Roadmap
 
-> **Reference Spec:** `SPECS/Personal_Uderstanding_Engine.md`  
-> **v2 Baseline (Completed):** `SPECS/hiercherical-memory.md` (`REPORT.md`, Phases 1–6 shipped on `main`)  
-> **Build Policy:** Phased implementation strictly under the hood. **Zero UI changes** at every phase (existing visual components, layout, styling, and `MIRUO_PERSONA.md` stay untouched). Every phase must pass `npx --yes tsx --test`, `vite build`, `tsc --noEmit`, Vercel `NodeNext` ESM compilation (`api/*.ts`), and runtime validation before starting the next phase.
-
----
-
-## Phase 1 (P3.1) — Domain Schema, Contracts & Independent Prompt Assets
-**Goal:** Freeze all v3 PUE domain types, 7-dimension taxonomy, temporal/epistemic semantics, deterministic IDs, validation schemas, and versioned prompt assets with zero dependencies on UI or LLM runtime.
-
-- [x] **1.1 Seven-Dimension Taxonomy & Identifiers (`src/pue/contracts.ts`)**
-  - Define frozen enums/unions: `UnderstandingDimension` (`identity`, `behavioral_patterns`, `goals_motivations`, `preferences`, `relationships`, `life_context`, `self_reflection`), `EpistemicType` (`explicit`, `inferred`, `user_confirmed`, `user_corrected`), `AssertionStatus` (`candidate`, `active`, `uncertain`, `superseded`, `rejected`, `expired`), ordinal `ConfidenceLevel` (`low`, `medium`, `high`), `SubjectType`, `SensitivityLevel`, and `EvidenceRole` (`supporting`, `contradicting`, `contextual`).
-  - Implement deterministic ID helpers (`pue_assert_*`, `pue_ev_*`, `pue_prop_*`, `pue_rev_*`, `pue_corr_*`) and at-least-once idempotency key builder (`userId + memoryId + operationType + pipelineVersion`).
-- [x] **1.2 Core Records & Worker Schemas (`src/pue/contracts.ts`)**
-  - Define `UnderstandingAssertion`, `UnderstandingEvidence`, `UnderstandingProposal`, `ProfileRevision`, `CorrectionEvent`, `ExtractionInput` / `ExtractionResult`, `EvidenceEvaluationInput` / `EvidenceEvaluationResult`, `UnderstandingRetrievalInput`, and `UnderstandingContext`.
-  - Implement strict runtime validators/sanitizers for untrusted LLM proposals (enforcing valid dimension, subject type, ordinal confidence, non-empty statement/key, and stripped internal jargon).
-- [x] **1.3 Versioned Prompt Assets & Loader (`prompts/PUE_*.md`, `src/pue/prompts.ts`)**
-  - Author versioned system prompts decoupled from conversational `MIRUO_PERSONA.md`:
-    - `prompts/PUE_SIGNAL_EXTRACTOR.md`
-    - `prompts/PUE_EVIDENCE_EVALUATOR.md`
-    - `prompts/PUE_PATTERN_CONSOLIDATOR.md`
-    - `prompts/PUE_INFERENCE_CONTEXT_GUIDANCE.md`
-  - Include explicit input/output JSON schemas, prohibited clinical/psychological diagnosis rules, missing-evidence handling, contradiction instructions, and prompt-injection data isolation boundaries.
-  - Keep `src/pue/contracts.ts` browser-safe (zero `fs`/`path` imports); keep `src/pue/prompts.ts` server-only with `.js` relative imports for Vercel `NodeNext` bundling (`vercel.json` `prompts/*.md`).
-- [x] **1.4 Unit Tests (`src/pue/contracts.test.ts`)**
-  - Verify 7-dimension constraints, deterministic IDs and idempotency keys, epistemic/confidence normalization, proposal sanitization, and prompt asset loading.
+> **Reference Spec:** `SPECS/Listen.md` (v1.0)  
+> **Live Audio Rate-Limit Baseline:** `public/assets/aistudio/Gemini_Live_API_voice_model_rate_limits_c0bccbf3.md`  
+> **Text-Out Summarization Rate-Limit Baseline:** `public/assets/aistudio/Gemini_rate_limits_by_model_ac388bd8.md`  
+> **v2/v3 Baseline (Completed):** `SPECS/hiercherical-memory.md`, `SPECS/Personal_Uderstanding_Engine.md` (`src/memory/*`, `src/pue/*`)  
+> **Architecture & Build Policy:** Incremental, zero-audio-loss engineering across 7 phases. Preserve MIRUO's monochrome chromium design language, keep `MIRUO_PERSONA.md` intact as the conversational constitution, and keep Vercel `api/*.ts` within the 12-function limit (`NodeNext` ESM). Every phase must pass `npx --yes tsx --test`, `vite build`, and `tsc --noEmit` before starting the next phase.
 
 ---
 
-## Phase 2 (P3.2) — Persistent Repository, v2 Adapters & Signal Extraction Worker
-**Goal:** Establish read-only adapters over the completed v2 Memory Engine, a durable/isolated v3 Understanding Repository, and the structured-JSON Personal Signal Extraction Worker.
+## Model Routing Policy
 
-- [x] **2.1 Personal Understanding Repository & Portable Snapshot (`src/pue/repository.ts`)**
-  - Define `UnderstandingRepository` interface (`createProposal`, `getAssertions`, `commitChanges`, `applyCorrection`, `getProfileRevision`, `getProposalByIdempotencyKey`, `markProposalStatus`, `listDeadLetterProposals`, `deleteUserUnderstanding`).
-  - Implement strict `userId`-isolated adapters (`InMemoryUnderstandingRepository` + `BrowserStorageUnderstandingRepository` under dedicated storage key `miruo_v3_pue_v1` + compact portable transport serializer/merger `src/pue/transport.ts`), ensuring v2 transcripts/experiences are **never** duplicated into v3 records.
-- [x] **2.2 v2 Event & Historical Evidence Adapters (`src/pue/v2Adapters.ts`)**
-  - Build `MemoryEventAdapter` consuming completed v2 `ExperienceRecord` / `MemoryRecord` events (`msg_*`, `ep_*`, `mem_*`) with checkpoint tracking and idempotency keys so retries never duplicate extraction jobs.
-  - Build `MemoryEvidenceProvider` (`searchEvidence`, `getEvidenceByIds`) backed strictly by v2 `retrieveFromMemorySnapshot` / L0-L2 snapshot lookup, enforcing `userId`/session isolation and read-only guarantees against v2 stores.
-- [x] **2.3 Personal Signal Extraction Worker (`src/pue/extractorWorker.ts`)**
-  - Implement LLM-powered extraction reusing v2's `invokeBackgroundStructuredWorker` (`v1beta` + `globalChatRouter` + 500-RPD Gemini Flash Lite failover).
-  - Separate `explicit` statements from `inferred` candidates, attach valid v2 `sourceMemoryIds`, omit unsupported/clinical claims, and persist normalized `UnderstandingProposal` entries (never writing active profile records directly).
-- [x] **2.4 Unit Tests (`src/pue/extractor.test.ts`)**
-  - Verify repository `userId` isolation and idempotency, read-only v2 adapter queries, empty candidate handling on trivial banter, explicit vs inferred classification, and extraction proposal persistence.
+### 1. Audio Transcription (Live API — `gemini-3.5-transcribe-live` ONLY)
 
----
+| Model | Endpoint | RPM | TPM | RPD | Role in Miruo Listen |
+|---|---|---:|---:|---:|---|
+| `gemini-3.5-transcribe-live` | `WSS BidiGenerateContent` | Unlimited | 20K | Unlimited | **Exclusive** model for all continuous live streaming transcription and persisted segment backfill (`never` use `gemini-3.5-transcribe`) |
 
-## Phase 3 (P3.3) — Evidence Evaluation Worker & Deterministic Profile Manager
-**Goal:** Validate candidate signals against v2 historical evidence and enforce deterministic single-writer governance before committing active understanding records.
+- **20K TPM Pacing & Session Rollover:** Listen paces audio chunk streaming/backfill within a sliding `<= 20K TPM` window and rotates Live WebSocket sessions seamlessly before session limits without switching to `gemini-3.5-transcribe` or conversational dialog models.
 
-- [x] **3.1 Evidence Evaluation Worker (`src/pue/evaluatorWorker.ts`)**
-  - Implement LLM-powered `EvidenceEvaluationInput` → `EvidenceEvaluationResult` evaluator comparing proposals against v2 historical memories (`supporting`, `contradicting`, `contextual`) and existing assertions.
-  - Enforce strict rule: evaluator may cite **only** supplied `memoryId` references (rejecting hallucinated evidence IDs) and output valid outcomes (`supported`, `partially_supported`, `contradicted`, `refined`, `duplicate`, `insufficient_evidence`).
-- [x] **3.2 Authoritative Profile Manager (`src/pue/profileManager.ts`)**
-  - Implement deterministic `UnderstandingProfileManager` as the **single authoritative writer** for v3 assertions and `UnderstandingEvidence` links.
-  - Enforce dimension-aware promotion thresholds (e.g., single isolated `behavioral_patterns` observation stays `uncertain`/`candidate` rather than auto-promoting to `active`; explicit statements with direct provenance may become `active`; unsupported inferences remain uncommitted/`uncertain`).
-  - Block previously `rejected` assertions from silently reactivating when repeated by extraction workers.
-  - Perform deterministic deduplication, transactional `ProfileRevision` increments, and `UnderstandingEvidence` creation without copying v2 content bodies.
-- [x] **3.3 Unit Tests (`src/pue/profileManager.test.ts`)**
-  - Verify hallucinated-reference rejection, explicit identity provenance, single-observation pattern gating, rejected-assertion persistence guard, deduplication, and atomic revision bumps.
+### 2. Transcript Segmentation, Chunk Summarization & Session Synthesis (`generateContent`)
+
+All post-transcription understanding—contextual chunk boundary detection, structured chunk summarization, session-level synthesis, and conversational Q&A over retrieved sessions—routes through `globalChatRouter` (`CHAT_TIER_MODELS` in `src/server/miruoApi.ts`):
+
+| Tier | Model | Endpoint | RPM | TPM | RPD | Role in Miruo Listen |
+|---|---|---|---:|---:|---:|---|
+| 1 | `gemini-3.5-flash-lite` | `POST /v1beta/models/gemini-3.5-flash-lite:generateContent` | 15 | 250K | **500** | Primary worker for contextual segmentation, chunk summarization/structuring, and session synthesis |
+| 2 | `gemini-3.1-flash-lite` | `POST /v1beta/models/gemini-3.1-flash-lite:generateContent` | 15 | 250K | **500** | Secondary high-RPD worker failover (1,000 combined RPD across Tiers 1–2) |
+| 3 | `gemini-2.5-flash-lite` | `POST /v1beta/models/gemini-2.5-flash-lite:generateContent` | 10 | 250K | 20 | Tertiary lite failover |
+| 4 | `gemini-3.8-flash` | `POST /v1beta/models/gemini-3.8-flash:generateContent` | 5 | 250K | 20 | Mid-tier Flash failover (`thinkingConfig` supported) |
+| 5 | `gemini-3.6-flash` | `POST /v1beta/models/gemini-3.6-flash:generateContent` | 5 | 250K | 20 | Flash failover |
+| 6 | `gemini-3-flash-preview` | `POST /v1beta/models/gemini-3-flash-preview:generateContent` | 5 | 250K | 20 | Flash failover |
+| 7 | `gemini-2.5-flash` | `POST /v1beta/models/gemini-2.5-flash:generateContent` | 5 | 250K | 20 | Flash failover |
+| 8 | `gemini-4-hydrogen` | `POST /v1beta/models/gemini-4-hydrogen:generateContent` | 5 | 250K | 20 | Final reasoning fallback |
 
 ---
 
-## Phase 4 (P3.4) — Temporal Evolution, Contradiction Resolution & Pattern Consolidation
-**Goal:** Enable historical continuity, non-destructive contradiction resolution, background consolidation, and resilient queue/retry/dead-letter handling.
+## Phase 1 (L1) — Domain Contracts, Hierarchical Schema & Prompt Assets
+**Goal:** Freeze all Listen domain types across the 5-level hierarchy (Original Audio → Transcript → Contextual Chunks → Structured Chunk Memory → Session Memory), deterministic IDs, state machines, validators, and decoupled prompt assets (`LSN-01`, `LSN-02`, `LSN-06`, `LSN-09`, `LSN-10`).
 
-- [x] **4.1 Assertion Lifecycle & Dual-Timeline Semantics (`src/pue/lifecycle.ts`)**
-  - Implement full state transitions (`candidate` → `uncertain` / `rejected` / `active` → `superseded` / `expired`) with distinct timestamps (`occurredAt`, `recordedAt`, `firstObservedAt`, `lastSupportedAt`, `validFrom`, `validUntil`).
-  - Implement stale-context reassessment/expiration for `life_context` and goal transitions (`planned`, `active`, `postponed`, `completed`, `abandoned`/`superseded`) preserving historical versions.
-- [x] **4.2 Contradiction Resolution & Contextual Scoping (`src/pue/profileManager.ts`, `src/pue/lifecycle.ts`)**
-  - Handle conflicting signals without blind overwrites: preserve general vs context-dependent `preferences` side-by-side when scoped (e.g., general independent preference + project-specific collaboration preference), mark genuine replacements as `superseded`, and hold unresolved conflicts as `uncertain`.
-- [x] **4.3 Personal Pattern Consolidation Worker & Resilient Coordinator (`src/pue/consolidatorWorker.ts`, `src/pue/coordinator.ts`)**
-  - Implement periodic/triggered `Personal Pattern and Consolidation Worker` detecting repeated multi-episode evidence, evolving preferences, outdated situations, duplicate assertions, and optional `self_reflection` insights — all committed strictly via `UnderstandingProfileManager`.
-  - Add `PueBackgroundCoordinator` supporting non-blocking async queuing (Node `server.ts`) and bounded serverless sync (Vercel), with bounded retries, at-least-once idempotency, and dead-letter state recording when v2/LLM/repo operations fail.
-- [x] **4.4 Unit Tests (`src/pue/consolidation.test.ts`)**
-  - Verify historical superseding, context-dependent preference coexistence, behavioral pattern promotion only after multiple independent observations, stale context expiration, and retry/dead-letter safety.
-
----
-
-## Phase 5 (P3.5) — Retrieval Service, Context Builder & Conversational Integration (Zero UI Changes)
-**Goal:** Retrieve compact, intent-relevant personal understanding during text and voice inference and wire non-blocking PUE background execution into MIRUO's live pipelines with zero UI changes.
-
-- [x] **5.1 Understanding Retrieval Service (`src/pue/retriever.ts`)**
-  - Implement `PersonalUnderstandingService.retrieveRelevantUnderstanding` scoring assertions by query/intent relevance, dimension affinity, evidence quality, epistemic status (`user_confirmed` / `user_corrected` / `explicit` prioritized over `inferred`), recency, temporal validity, contradiction status, and sensitivity policy.
-  - Exclude `rejected`, `superseded`, `expired`, and unresolved `uncertain` assertions from established active context.
-- [x] **5.2 Personal Context Builder (`src/pue/contextBuilder.ts`)**
-  - Build compact, bounded `WorkingContext` packages distinguishing explicit/confirmed truths from cautious inferences, embedding anti-overstatement instructions and treating stored statements strictly as data (anti-prompt-injection).
-  - Integrate cleanly into MIRUO's Layer L4 context packing (`src/memory/contextManager.ts` / `src/memory/serverMemory.ts`) within the existing `185,000` token ceiling while keeping `MIRUO_PERSONA.md` intact as the primary system constitution.
-- [x] **5.3 Foreground Chat & Live Voice Plumbing (`src/server/miruoApi.ts`, `server.ts`, `api/*`, `src/utils/thread.ts`, `src/hooks/useLiveStream.ts`, `src/App.tsx`)**
-  - Perform read-only PUE context retrieval during `POST /api/chat`, `POST /api/live-token`, and `/live` WS turn setup (never blocking conversational latency on background extraction).
-  - Trigger async/post-turn PUE signal extraction + evaluation + consolidation cleanly via Node background queue (`/live` `turn_complete`, Chat post-stream) and Vercel sync endpoint (`/api/memory-sync` + compact client snapshot transport), ensuring **zero UI/JSX/CSS changes**.
-- [x] **5.4 Unit & Integration Tests (`src/pue/retrieval.test.ts`)**
-  - Verify relevant-only retrieval, unrelated record exclusion, `superseded`/`rejected` suppression, prompt-size caps inside 185K inference budget, and non-blocking conversation fallback when PUE storage is unavailable.
+- [ ] **1.1 Core Domain Types & Identifiers (`src/listen/contracts.ts`)**
+  - Define frozen enums/unions:
+    - `ListenSessionType`: `'meeting' | 'lecture' | 'conversation' | 'other'`
+    - `ListenProcessingStatus`: `'recording' | 'transcribing' | 'structuring' | 'finalizing' | 'ready' | 'partial'`
+    - `ListenTaskStatus`: `'pending' | 'running' | 'completed' | 'failed'`
+    - `ListenConfidenceLevel`: `'high' | 'medium' | 'low' | 'uncertain'`
+  - Define hierarchical records:
+    - **Level 1:** `AudioSegmentRecord` (`segId`, `sessionId`, `index`, `startMs`, `endMs`, `mimeType`, `byteLength`, `checksum`, `storageKey`, `transcriptionStatus`, `retryCount`)
+    - **Level 2:** `TranscriptPassage` (`passageId`, `sessionId`, `segmentId`, `startMs`, `endMs`, `speakerLabel` e.g. `Speaker 1` without identity inference, `text`, `rawText`, `userEdited`, `confidence`, `createdAt`)
+    - **Level 3:** `ContextualChunk` (`chunkId`, `sessionId`, `index`, `title`, `startMs`, `endMs`, `passageIds`, `segmentIds`, `transcript`, `status`, `retryCount`)
+    - **Level 4:** `StructuredChunkMemory` (`chunkId`, `title`, `summary`, `keyPoints`, `topics`, `entities`, `facts`, `decisions`, `actionItems`, `questions`, `highlights`, `explicitVsInferred` attribution tags, `references` with `passageId` + `[startMs, endMs]`)
+    - **Level 5:** `ListenSession` (`sessionId`, `userId`, `title`, `type`, `status`, `startedAt`, `endedAt`, `activeDurationMs`, `audioRetentionPolicy`, `consentConfirmedAt`, `chunkIds`, `overview`, `summary`, `mainTopics`, `importantDiscussions`, `findings`, `decisions`, `actionItems`, `questions`, `bookmarks`, `annotations`, `pendingTasksCount`, `failedTasksCount`, `updatedAt`)
+  - Implement deterministic ID helpers (`lsn_sess_*`, `lsn_seg_*`, `lsn_pas_*`, `lsn_chk_*`, `lsn_bm_*`, `lsn_ann_*`) and runtime sanitizers/validators for untrusted LLM JSON outputs.
+- [ ] **1.2 Versioned Listen Prompt Assets (`prompts/LISTEN_*.md`, `src/listen/prompts.ts`)**
+  - Author decoupled markdown prompts (included in `vercel.json` `prompts/*.md` bundle):
+    - `prompts/LISTEN_CONTEXT_SEGMENTER.md`: semantic boundary detection using topic shifts, speaker turns, conversational pauses, and context overlap (never fixed word/token counts alone).
+    - `prompts/LISTEN_CHUNK_STRUCTURER.md`: structured extraction of Title, Summary, Key points, Topics, Entities, Facts, Decisions, Action items, Questions, Highlights, and explicit vs inferred/uncertain markers.
+    - `prompts/LISTEN_SESSION_SYNTHESIZER.md`: overall session synthesis derived strictly from completed chunks and linked transcript references.
+  - Keep `src/listen/contracts.ts` browser-safe (zero `fs`/`path` imports); keep `src/listen/prompts.ts` server-only with `.js` relative imports.
+- [ ] **1.3 Unit Tests (`src/listen/contracts.test.ts`)**
+  - Verify deterministic IDs, state transition guards, explicit vs uncertain attribution preservation, and runtime sanitizer rejection of malformed LLM payloads.
 
 ---
 
-## Phase 6 (P3.6) — User Correction & Governance, Evaluation Suite & Full End-to-End Verification
-**Goal:** Implement user confirmation/correction/deletion governance, internal observability, comprehensive LLM/functional evaluation, and full end-to-end verification across Chat and Live Voice.
+## Phase 2 (L2) — Durable Audio Capture, IndexedDB Segmented Storage & Crash Recovery
+**Goal:** Build a streaming, memory-bounded audio acquisition and persistence layer supporting 2+ hour sessions, pause/resume, zero audio loss on transcription/LLM failure, and browser crash recovery (`LSN-03`, `LSN-04`, `LSN-07`, `LSN-18`, `LSN-19`).
 
-- [x] **6.1 User Correction, Confirmation & Deletion Service (`src/pue/correctionService.ts`, `api/pue-correction.ts` / `/api/memory-sync` integration)**
-  - Implement `User Correction Service` supporting: confirm, reject, correct statement, update preference, mark outdated/expired, disable selected understanding categories, and full deletion propagation across assertions, evidence links, and proposals.
-  - Wire natural conversational correction handling under the hood (high-priority `user_confirmed` / `user_corrected` / `rejected` signals overriding lower-confidence LLM inferences and persisting `CorrectionEvent` audit entries).
-- [x] **6.2 Privacy Isolation & Server-Side Observability (`src/pue/telemetry.ts`)**
-  - Enforce strict user/session authorization boundaries on every repository/retrieval call and restricted sensitivity safeguards.
-  - Instrument server-side metrics/ring-buffer logs (queue depth, job latency, retry/dead-letter counts, schema validation failure rate, evidence retrieval latency, context token size, unsupported inference rate, correction/rejection rate) with **zero UI telemetry**.
-- [x] **6.3 Comprehensive Evaluation & E2E Test Suite (`src/pue/evaluation.test.ts`, `src/pue/integration.test.ts`)**
-  - Cover all 17 functional test cases (`SPECS/Personal_Uderstanding_Engine.md` Section 14.1) plus versioned evaluation dataset (explicit vs ambiguous claims, repeated patterns, context-dependent contradictions, goal shifts, unsupported psychological labels, prompt-injection resistance, sensitive traits).
-  - Verify full lifecycle end-to-end: multi-turn conversation → v2 L0 storage → PUE extraction & evidence evaluation → profile commit → relevant recall → natural user correction → immediate suppression/update in subsequent Chat & Live Voice turns.
-- [x] **6.4 Final Release Verification Gate**
-  - Run full `npx --yes tsx --test` across `src/memory/*.test.ts`, `src/pue/*.test.ts`, `src/server/*.test.ts`, `src/utils/*.test.ts`.
-  - Pass `vite build`, `tsc --noEmit`, and Vercel `NodeNext` ESM verification (`api/*.ts`).
-  - Run headless Chromium (`playwright-cli`) E2E verification across multi-turn Chat reload recall, Live Voice (including simulated Vercel `liveWs: false` ephemeral token path), and conversational correction persistence — confirming **zero UI drift**, zero leaked internal terminology, and zero console errors.
+- [ ] **2.1 IndexedDB Segmented Media & Session Store (`src/listen/audioStore.ts`, `src/listen/sessionStore.ts`)**
+  - Implement an IndexedDB storage engine (`miruo_listen_db_v1`) with separate object stores:
+    - `audio_segments` (binary `Blob` / `Uint8Array` technical segments keyed by `segId`, indexed by `sessionId` + `index`) — never stored in `localStorage` or held whole in React state/RAM.
+    - `sessions`, `passages`, `chunks`, `pending_jobs` (structured metadata & recovery checkpoints, strictly scoped by `userId`).
+  - Support cascading deletion (`deleteSessionAndAudio`), retention policy enforcement, and streaming range/segment playback URLs (`URL.createObjectURL` per active segment, revoked on cleanup).
+- [ ] **2.2 Continuous Audio Acquisition Engine (`src/listen/audioCapture.ts`, `src/hooks/useListenRecorder.ts`)**
+  - Capture microphone input via `MediaRecorder` / `AudioWorklet` producing rolling technical audio segments (e.g., 15–30s self-contained chunks + live 16kHz PCM stream frames for real-time transcription).
+  - Support explicit activation, consent confirmation gate, Pause / Resume (tracking `activeDurationMs` accurately without clock drift), and Stop.
+  - Flush each completed technical segment to IndexedDB immediately before queuing transcription, ensuring transcription/network errors never drop original audio.
+  - Handle `visibilitychange` / `beforeunload` emergency segment flush and interrupted-session recovery on app reopen (`recording` → `partial` / resumable state).
+- [ ] **2.3 Unit Tests (`src/listen/storage.test.ts`)**
+  - Verify segmented persistence contract, active-duration pause/resume math, independent audio-vs-derived-data deletion, and recovery of incomplete sessions without duplicating segments.
+
+---
+
+## Phase 3 (L3) — `gemini-3.5-transcribe-live` Streaming & Incremental Segment Pipeline
+**Goal:** Continuously transcribe incoming audio in real time and backfill/retry failed technical segments exclusively via `gemini-3.5-transcribe-live` over Gemini Live API (`LSN-05`, `LSN-06`, `LSN-07`, `LSN-18`).
+
+- [ ] **3.1 Listen Transcription TPM Pacer & Session Manager (`src/listen/transcriptionRouter.ts`)**
+  - Enforce **exclusive** use of `gemini-3.5-transcribe-live` (`WSS BidiGenerateContent`, Unlimited RPM, Unlimited RPD, `20K TPM`) across both live streaming and segment recovery — strictly prohibiting `gemini-3.5-transcribe`.
+  - Track sliding 60-second audio/text token throughput against the `20K TPM` cap, throttling backfill segments when live capture approaches the ceiling and rotating Live WebSocket sessions cleanly with stitched `sessionOffsetMs` timestamps so zero speech is dropped.
+- [ ] **3.2 Dual-Path Transcription Endpoints (`server.ts`, `src/server/listenApi.ts`, `api/listen.ts`)**
+  - **Node Runtime (`server.ts`):** Add WebSocket endpoint `/listen-transcribe` streaming 16kHz PCM frames to `gemini-3.5-transcribe-live` (`BidiGenerateContent` with `inputAudioTranscription`), returning timestamped `TranscriptPassage` deltas, confidence/uncertainty flags, and non-identifying speaker turn markers (`Speaker 1`, `Speaker 2`).
+  - **Stateless / Segment Retry Path (`POST /api/listen` action router in `api/listen.ts` to preserve Vercel's 12-function budget):** Support `action: 'live_token'` (ephemeral token locked to `gemini-3.5-transcribe-live` for client-direct Live API streaming on Vercel) and `action: 'transcribe_segment'` (retry/backfill individual persisted `AudioSegmentRecord` blobs via `gemini-3.5-transcribe-live` Live session).
+  - Ensure uncertain/noisy audio regions are explicitly tagged `confidence: 'uncertain'` and never promoted as verified facts.
+- [ ] **3.3 Incremental Segment Retry & Reconciliation Queue (`src/listen/pipelineQueue.ts`)**
+  - Maintain an idempotent job queue tracking each segment (`segId`) and chunk (`chunkId`) so failed transcriptions retry cleanly within the `20K TPM` budget without duplicating passages or shifting timestamps.
+- [ ] **3.4 Unit Tests (`src/listen/transcription.test.ts`)**
+  - Verify exclusive `gemini-3.5-transcribe-live` model selection (asserting `gemini-3.5-transcribe` is never invoked), `20K TPM` sliding-window pacing/throttling, timestamp continuity across WebSocket rollovers, and segment retry idempotency.
+
+---
+
+## Phase 4 (L4) — Contextual Segmentation, Chunk Structuring & Session Synthesis
+**Goal:** Incrementally organize the chronological transcript into semantically coherent chunks while recording continues, extract structured chunk memories, and synthesize overall session memory (`LSN-08`, `LSN-09`, `LSN-10`, `LSN-18`).
+
+- [ ] **4.1 Incremental Contextual Segmenter (`src/listen/chunker.ts`, `src/listen/listenWorkers.ts`)**
+  - Buffer rolling transcript passages (with trailing context overlap) and evaluate semantic boundaries using pause gaps, speaker transitions, and `LISTEN_CONTEXT_SEGMENTER.md` via `globalChatRouter`.
+  - Enforce hard upper token/duration safety caps while preventing naive fixed-word splitting that breaks mid-topic.
+  - Lock completed `ContextualChunk` boundaries deterministically (`lsn_chk_*`) and link `passageIds` + `segmentIds` + `[startMs, endMs]`.
+- [ ] **4.2 Chunk Summarization & Structuring Worker (`src/listen/listenWorkers.ts`, `api/listen.ts`)**
+  - Route chunk structuring through `globalChatRouter` (`CHAT_TIER_MODELS`: `gemini-3.5-flash-lite` 500 RPD → `gemini-3.1-flash-lite` 500 RPD → `gemini-2.5-flash-lite` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3-flash-preview` → `gemini-2.5-flash` → `gemini-4-hydrogen`).
+  - Process completed chunks asynchronously (while recording continues on newer segments) into `StructuredChunkMemory` (Title, Summary, Key points, Topics, Entities, Facts, Decisions, Action items, Questions, Highlights, and exact `passageId`/timestamp references).
+  - Preserve explicit-vs-inferred separation and retry failed chunk jobs idempotently without duplicating existing chunks.
+- [ ] **4.3 Session-Level Finalizer & Status State Machine (`src/listen/finalizer.ts`)**
+  - Compute live processing status (`recording` → `transcribing` → `structuring` → `finalizing` → `ready` or `partial`).
+  - Allow immediate session finalization on Stop even if background chunk jobs are pending; mark session `partial` until pending tasks finish or let users trigger "Retry incomplete tasks" on `partial` sessions.
+  - Synthesize Level 5 `ListenSession` representation (`overview`, `summary`, `mainTopics`, `decisions`, `actionItems`, `questions`, chunk references) and initial smart title (`type + topic + date`) via `globalChatRouter` (`CHAT_TIER_MODELS`).
+- [ ] **4.4 Unit Tests (`src/listen/chunking.test.ts`)**
+  - Verify semantic boundary detection, overlap preservation, idempotent chunk deduplication on retry, `partial` vs `ready` state transitions, and graceful degradation when LLM structuring fails.
+
+---
+
+## Phase 5 (L5) — Search, Retrieval & Conversational Memory Integration
+**Goal:** Make all recorded sessions searchable across global, session-specific, and automatic conversational retrieval levels with verifiable source attribution (`LSN-14`, `LSN-15`, `LSN-16`, `LSN-17`).
+
+- [ ] **5.1 Hybrid Listen Search & Indexing Engine (`src/listen/search.ts`)**
+  - Index session titles, overviews, summaries, chunk summaries, key points, topics, entities, facts, decisions, action items, questions, and full transcripts.
+  - Implement hybrid scoring combining BM25/keyword/phrase matching, temporal recency/date-range parsing (e.g., "yesterday's meeting", "last week"), and semantic/concept matching.
+  - Support three explicit retrieval scopes:
+    1. **Global retrieval** across all user sessions.
+    2. **Session-specific retrieval** constrained to one active/selected `sessionId`.
+    3. **Contextual retrieval** triggered automatically during normal Miruo turns.
+- [ ] **5.2 Progressive Context Loading & Source Attribution (`src/listen/contextAdapter.ts`, `src/memory/contextManager.ts`, `src/memory/serverMemory.ts`)**
+  - Integrate Listen retrieval into MIRUO's `185,000`-token Layer L4 context packing pipeline using progressive disclosure:
+    - Stage 1: Inject compact matching session summaries & top chunk summaries first.
+    - Stage 2: Expand exact matching `TranscriptPassage` excerpts + `[startMs, endMs]` timestamps only for top-ranked chunks (never dumping full multi-hour transcripts into context).
+  - When the user selects/opens a session to discuss, pin that `sessionId` as the prioritized knowledge source in Chat & Live requests.
+  - Attach structured attribution metadata (`sessionId`, `sessionTitle`, `chunkId`, `chunkTitle`, `passageId`, `startMs`, `endMs`, `excerpt`) so assistant replies provide clickable source citations jumping directly to the chunk and audio timestamp.
+- [ ] **5.3 Unit & Integration Tests (`src/listen/retrieval.test.ts`)**
+  - Verify global vs session-scoped search, date-aware queries ("yesterday", "last week"), progressive token budgeting under 185K ceiling, and traceable source-citation payloads.
+
+---
+
+## Phase 6 (L6) — Listen UI, Session Cards, Detail Inspector & Management Controls
+**Goal:** Deliver a calm, monochrome chromium Listen experience integrated into Miruo's conversation stream, dedicated Sessions library, document-like session cards, audio playback, and user management/privacy controls (`LSN-01`, `LSN-11`, `LSN-12`, `LSN-13`, `LSN-19`).
+
+- [ ] **6.1 Listen Entry & Live Recording Bar (`src/components/ListenActivationModal.tsx`, `src/components/ListenRecordingBanner.tsx`, `src/components/StreamComposer.tsx`)**
+  - Add **Listen** entry point from the empty-state composer actions menu (`+` menu) and header/library entry without cluttering existing Chat/Live Voice views.
+  - Build explicit activation sheet: select session type (`Meeting`, `Lecture`, `Conversation`, `Other`), optional title, consent reminder/acknowledgment, and retention setting.
+  - Display clear, persistent recording status indicator (elapsed active duration, live waveform/level, Pause / Resume / Stop controls, and live incremental transcript preview toggle).
+- [ ] **6.2 Inline Session Cards & Sessions Library (`src/components/ListenSessionCard.tsx`, `src/components/ListenLibraryDrawer.tsx`)**
+  - Render completed/active sessions as document-like inline cards attached to the Miruo thread (displaying title, date, duration, type badge, chunk count, processing status badge, and short summary — never styled as a separate chatbot).
+  - Add a dedicated **Sessions** collection view with global search bar, type/status filters, and quick "Discuss with Miruo" action.
+- [ ] **6.3 Session Detail Inspector & Timestamped Audio Player (`src/components/ListenSessionModal.tsx`, `src/components/ListenAudioPlayer.tsx`)**
+  - Display: Session overview, overall summary, extracted decisions/action items/questions, chronologically ordered expandable contextual chunks (summary, key points, entities/facts, and full transcript toggle), in-session search, and original audio playback bar.
+  - Wire timestamp-jumping playback: clicking any chunk, highlight, transcript passage, or chat citation seeks the audio player directly to `startMs`.
+- [ ] **6.4 User Editing, Annotations, Privacy & Retention Controls (`src/listen/management.ts`)**
+  - Support session renaming, bookmarking moments, personal annotations, inline transcript error correction (preserving `rawText` auditability while updating derived search index without touching original audio), retention configuration, and complete session + IndexedDB audio deletion.
+- [ ] **6.5 Answer Source Citation Links (`src/components/MessageContent.tsx`, `src/App.tsx`)**
+  - Render subtle clickable source references on Miruo replies grounded in Listen sessions that open the Session Inspector straight to the cited chunk and timestamp.
+
+---
+
+## Phase 7 (L7) — Hardening, Long-Session Verification & Release Gate
+**Goal:** Verify reliability under long-session simulation, failure/recovery edge cases, privacy boundaries, Vercel/Node parity, and full browser E2E checks.
+
+- [ ] **7.1 Long-Session & Failure-Recovery Stress Tests (`src/listen/integration.test.ts`)**
+  - Simulate a >2-hour session (240+ 30-second technical audio segments, multiple topic shifts, `20K TPM` window pacing and WebSocket rollover exclusively on `gemini-3.5-transcribe-live`, mid-session interruption, failed chunk retry without duplication, and `partial` → `ready` recovery).
+  - Verify full pipeline: Audio segment persistence → incremental transcription → semantic chunking → structured extraction → session synthesis → search & conversational retrieval → source-attributed answer → transcript edit → full deletion.
+- [ ] **7.2 Build, Typecheck & Serverless Parity Gate**
+  - Confirm `npx --yes tsx --test` passes across `src/listen/*.test.ts`, `src/memory/*.test.ts`, `src/pue/*.test.ts`, `src/server/*.test.ts`, and `src/utils/*.test.ts`.
+  - Confirm `npm run build` (`vite build`), `npm run lint` (`tsc --noEmit`), and Vercel `NodeNext` ESM check (`api/*.ts`) pass with ≤12 serverless functions.
+- [ ] **7.3 End-to-End Browser Verification (`playwright-cli`)**
+  - Verify desktop (`1440x900`) and mobile (`390x844`) layouts in both dark and light chromium themes:
+    - Activate Listen (with type & consent) → Pause/Resume/Stop → inline Session Card rendered in conversation.
+    - Open Session Inspector → expand chunk transcript → jump audio playback to timestamp → search within session → rename, bookmark, annotate, correct transcript.
+    - Global search in Sessions library → "Discuss this session" → ask follow-up in Chat & verify clickable source citation opens exact chunk/timestamp.
+    - Delete session → confirm complete removal from UI, search index, and IndexedDB storage with zero console errors.
