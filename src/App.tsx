@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  Box,
   Check,
   Contrast,
   Copy,
@@ -10,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
+import { MiniChairPresence } from './components/MiniChairPresence';
 import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
@@ -74,6 +76,7 @@ export default function App() {
   const [liveSurface, setLiveSurface] = useState<'voice' | 'keyboard'>('voice');
   const [lastLiveAssistantText, setLastLiveAssistantText] = useState('');
   const [isConnectorsOpen, setIsConnectorsOpen] = useState(false);
+  const [show3DChair, setShow3DChair] = useState(false);
   const [isListenActivationOpen, setIsListenActivationOpen] = useState(false);
   const [isStartingListen, setIsStartingListen] = useState(false);
   const [isListenLibraryOpen, setIsListenLibraryOpen] = useState(false);
@@ -904,6 +907,25 @@ export default function App() {
     [listenManager],
   );
 
+  useEffect(() => {
+    if (!show3DChair) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShow3DChair(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [show3DChair]);
+
+  if (show3DChair) {
+    return (
+      <div className="fixed inset-0 flex w-full items-center justify-center overflow-hidden bg-[#dfe2e6] dark:bg-[#060607]">
+        <MiniChairPresence fullScreen />
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
       {/* Subtle architectural monochrome surface sheen */}
@@ -938,6 +960,19 @@ export default function App() {
         </button>
 
         <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {!isLiveMode && (
+            <button
+              type="button"
+              onClick={() => setShow3DChair(true)}
+              aria-label="Show 3D chair"
+              title="3D Chair"
+              className="inline-flex h-11 items-center justify-center gap-1 rounded-full px-2.5 text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10"
+            >
+              <Box className="h-[17px] w-[17px]" strokeWidth={1.75} />
+              <span className="font-mono-code text-[11px] font-semibold tracking-tight">3D</span>
+            </button>
+          )}
+
           {!isLiveMode && (
             <button
               type="button"
