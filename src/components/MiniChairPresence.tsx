@@ -122,12 +122,12 @@ export function MiniChairPresence({
     const contactTexture = createContactShadowTexture();
     contactTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-    const chairContactGeo = new THREE.PlaneGeometry(0.68, 0.68);
+    const chairContactGeo = new THREE.PlaneGeometry(0.56, 0.56);
     const chairContactMat = new THREE.MeshBasicMaterial({
       map: contactTexture,
       transparent: true,
       depthWrite: false,
-      opacity: 0.52,
+      opacity: 0.36,
     });
     const chairContactMesh = new THREE.Mesh(chairContactGeo, chairContactMat);
     chairContactMesh.rotation.x = -Math.PI / 2;
