@@ -38,7 +38,7 @@ All post-transcription understanding—contextual chunk boundary detection, stru
 ## Phase 1 (L1) — Domain Contracts, Hierarchical Schema & Prompt Assets
 **Goal:** Freeze all Listen domain types across the 5-level hierarchy (Original Audio → Transcript → Contextual Chunks → Structured Chunk Memory → Session Memory), deterministic IDs, state machines, validators, and decoupled prompt assets (`LSN-01`, `LSN-02`, `LSN-06`, `LSN-09`, `LSN-10`).
 
-- [ ] **1.1 Core Domain Types & Identifiers (`src/listen/contracts.ts`)**
+- [x] **1.1 Core Domain Types & Identifiers (`src/listen/contracts.ts`)**
   - Define frozen enums/unions:
     - `ListenSessionType`: `'meeting' | 'lecture' | 'conversation' | 'other'`
     - `ListenProcessingStatus`: `'recording' | 'transcribing' | 'structuring' | 'finalizing' | 'ready' | 'partial'`
@@ -51,13 +51,13 @@ All post-transcription understanding—contextual chunk boundary detection, stru
     - **Level 4:** `StructuredChunkMemory` (`chunkId`, `title`, `summary`, `keyPoints`, `topics`, `entities`, `facts`, `decisions`, `actionItems`, `questions`, `highlights`, `explicitVsInferred` attribution tags, `references` with `passageId` + `[startMs, endMs]`)
     - **Level 5:** `ListenSession` (`sessionId`, `userId`, `title`, `type`, `status`, `startedAt`, `endedAt`, `activeDurationMs`, `audioRetentionPolicy`, `consentConfirmedAt`, `chunkIds`, `overview`, `summary`, `mainTopics`, `importantDiscussions`, `findings`, `decisions`, `actionItems`, `questions`, `bookmarks`, `annotations`, `pendingTasksCount`, `failedTasksCount`, `updatedAt`)
   - Implement deterministic ID helpers (`lsn_sess_*`, `lsn_seg_*`, `lsn_pas_*`, `lsn_chk_*`, `lsn_bm_*`, `lsn_ann_*`) and runtime sanitizers/validators for untrusted LLM JSON outputs.
-- [ ] **1.2 Versioned Listen Prompt Assets (`prompts/LISTEN_*.md`, `src/listen/prompts.ts`)**
+- [x] **1.2 Versioned Listen Prompt Assets (`prompts/LISTEN_*.md`, `src/listen/prompts.ts`)**
   - Author decoupled markdown prompts (included in `vercel.json` `prompts/*.md` bundle):
     - `prompts/LISTEN_CONTEXT_SEGMENTER.md`: semantic boundary detection using topic shifts, speaker turns, conversational pauses, and context overlap (never fixed word/token counts alone).
     - `prompts/LISTEN_CHUNK_STRUCTURER.md`: structured extraction of Title, Summary, Key points, Topics, Entities, Facts, Decisions, Action items, Questions, Highlights, and explicit vs inferred/uncertain markers.
     - `prompts/LISTEN_SESSION_SYNTHESIZER.md`: overall session synthesis derived strictly from completed chunks and linked transcript references.
   - Keep `src/listen/contracts.ts` browser-safe (zero `fs`/`path` imports); keep `src/listen/prompts.ts` server-only with `.js` relative imports.
-- [ ] **1.3 Unit Tests (`src/listen/contracts.test.ts`)**
+- [x] **1.3 Unit Tests (`src/listen/contracts.test.ts`)**
   - Verify deterministic IDs, state transition guards, explicit vs uncertain attribution preservation, and runtime sanitizer rejection of malformed LLM payloads.
 
 ---
