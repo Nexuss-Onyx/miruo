@@ -141,19 +141,19 @@ All post-transcription understanding—contextual chunk boundary detection, stru
 ## Phase 6 (L6) — Listen UI, Session Cards, Detail Inspector & Management Controls
 **Goal:** Deliver a calm, monochrome chromium Listen experience integrated into Miruo's conversation stream, dedicated Sessions library, document-like session cards, audio playback, and user management/privacy controls (`LSN-01`, `LSN-11`, `LSN-12`, `LSN-13`, `LSN-19`).
 
-- [ ] **6.1 Listen Entry & Live Recording Bar (`src/components/ListenActivationModal.tsx`, `src/components/ListenRecordingBanner.tsx`, `src/components/StreamComposer.tsx`)**
+- [x] **6.1 Listen Entry & Live Recording Bar (`src/components/ListenActivationModal.tsx`, `src/components/ListenRecordingBanner.tsx`, `src/components/StreamComposer.tsx`)**
   - Add **Listen** entry point from the empty-state composer actions menu (`+` menu) and header/library entry without cluttering existing Chat/Live Voice views.
   - Build explicit activation sheet: select session type (`Meeting`, `Lecture`, `Conversation`, `Other`), optional title, consent reminder/acknowledgment, and retention setting.
   - Display clear, persistent recording status indicator (elapsed active duration, live waveform/level, Pause / Resume / Stop controls, and live incremental transcript preview toggle).
-- [ ] **6.2 Inline Session Cards & Sessions Library (`src/components/ListenSessionCard.tsx`, `src/components/ListenLibraryDrawer.tsx`)**
+- [x] **6.2 Inline Session Cards & Sessions Library (`src/components/ListenSessionCard.tsx`, `src/components/ListenLibraryDrawer.tsx`)**
   - Render completed/active sessions as document-like inline cards attached to the Miruo thread (displaying title, date, duration, type badge, chunk count, processing status badge, and short summary — never styled as a separate chatbot).
   - Add a dedicated **Sessions** collection view with global search bar, type/status filters, and quick "Discuss with Miruo" action.
-- [ ] **6.3 Session Detail Inspector & Timestamped Audio Player (`src/components/ListenSessionModal.tsx`, `src/components/ListenAudioPlayer.tsx`)**
+- [x] **6.3 Session Detail Inspector & Timestamped Audio Player (`src/components/ListenSessionModal.tsx`, `src/components/ListenAudioPlayer.tsx`)**
   - Display: Session overview, overall summary, extracted decisions/action items/questions, chronologically ordered expandable contextual chunks (summary, key points, entities/facts, and full transcript toggle), in-session search, and original audio playback bar.
   - Wire timestamp-jumping playback: clicking any chunk, highlight, transcript passage, or chat citation seeks the audio player directly to `startMs`.
-- [ ] **6.4 User Editing, Annotations, Privacy & Retention Controls (`src/listen/management.ts`)**
+- [x] **6.4 User Editing, Annotations, Privacy & Retention Controls (`src/listen/management.ts`)**
   - Support session renaming, bookmarking moments, personal annotations, inline transcript error correction (preserving `rawText` auditability while updating derived search index without touching original audio), retention configuration, and complete session + IndexedDB audio deletion.
-- [ ] **6.5 Answer Source Citation Links (`src/components/MessageContent.tsx`, `src/App.tsx`)**
+- [x] **6.5 Answer Source Citation Links (`src/components/MessageContent.tsx`, `src/App.tsx`)**
   - Render subtle clickable source references on Miruo replies grounded in Listen sessions that open the Session Inspector straight to the cited chunk and timestamp.
 
 ---
@@ -161,13 +161,13 @@ All post-transcription understanding—contextual chunk boundary detection, stru
 ## Phase 7 (L7) — Hardening, Long-Session Verification & Release Gate
 **Goal:** Verify reliability under long-session simulation, failure/recovery edge cases, privacy boundaries, Vercel/Node parity, and full browser E2E checks.
 
-- [ ] **7.1 Long-Session & Failure-Recovery Stress Tests (`src/listen/integration.test.ts`)**
+- [x] **7.1 Long-Session & Failure-Recovery Stress Tests (`src/listen/integration.test.ts`)**
   - Simulate a >2-hour session (240+ 30-second technical audio segments, multiple topic shifts, `20K TPM` window pacing and WebSocket rollover exclusively on `gemini-3.5-transcribe-live`, mid-session interruption, failed chunk retry without duplication, and `partial` → `ready` recovery).
   - Verify full pipeline: Audio segment persistence → incremental transcription → semantic chunking → structured extraction → session synthesis → search & conversational retrieval → source-attributed answer → transcript edit → full deletion.
-- [ ] **7.2 Build, Typecheck & Serverless Parity Gate**
+- [x] **7.2 Build, Typecheck & Serverless Parity Gate**
   - Confirm `npx --yes tsx --test` passes across `src/listen/*.test.ts`, `src/memory/*.test.ts`, `src/pue/*.test.ts`, `src/server/*.test.ts`, and `src/utils/*.test.ts`.
   - Confirm `npm run build` (`vite build`), `npm run lint` (`tsc --noEmit`), and Vercel `NodeNext` ESM check (`api/*.ts`) pass with ≤12 serverless functions.
-- [ ] **7.3 End-to-End Browser Verification (`playwright-cli`)**
+- [x] **7.3 End-to-End Browser Verification (`playwright-cli`)**
   - Verify desktop (`1440x900`) and mobile (`390x844`) layouts in both dark and light chromium themes:
     - Activate Listen (with type & consent) → Pause/Resume/Stop → inline Session Card rendered in conversation.
     - Open Session Inspector → expand chunk transcript → jump audio playback to timestamp → search within session → rename, bookmark, annotate, correct transcript.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { ArrowUp, AudioLines, Paperclip, Plus, Puzzle, Square, X } from 'lucide-react';
+import { ArrowUp, AudioLines, FileAudio, Paperclip, Plus, Puzzle, Radio, Square, X } from 'lucide-react';
 import type { MicStatus } from '../hooks/useVoiceListener';
 import type { MessageAttachment } from '../utils/thread';
 
@@ -12,6 +12,10 @@ interface StreamComposerProps {
   attachment: MessageAttachment | null;
   onAttach: (attachment: MessageAttachment | null) => void;
   onOpenConnectors?: () => void;
+  onOpenListen?: () => void;
+  isListenRecording?: boolean;
+  pinnedListenSession?: { sessionId: string; title: string } | null;
+  onClearPinnedListenSession?: () => void;
   enabledConnectorsCount?: number;
   onFocusStateChange?: (focused: boolean) => void;
   centered?: boolean;
@@ -60,6 +64,10 @@ export function StreamComposer({
   attachment,
   onAttach,
   onOpenConnectors,
+  onOpenListen,
+  isListenRecording = false,
+  pinnedListenSession = null,
+  onClearPinnedListenSession,
   enabledConnectorsCount = 0,
   onFocusStateChange,
   centered = false,
@@ -182,6 +190,27 @@ export function StreamComposer({
             : 'chrome-frame rounded-[22px] p-1.5 sm:p-2'
         }`}
       >
+        {pinnedListenSession && !isLiveMode && (
+          <div className="flex items-center justify-between gap-2 border-b border-zinc-950/[0.07] px-3 py-1.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:text-zinc-300">
+            <span className="flex min-w-0 items-center gap-2">
+              <FileAudio className="h-3.5 w-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
+              <span className="truncate">
+                Discussing: <strong className="font-medium text-zinc-950 dark:text-white">{pinnedListenSession.title}</strong>
+              </span>
+            </span>
+            {onClearPinnedListenSession && (
+              <button
+                type="button"
+                onClick={onClearPinnedListenSession}
+                aria-label="Clear focused session"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-zinc-500 hover:bg-zinc-950/10 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
         {attachment && !isLiveMode && (
           <div className="px-2 pb-2 pt-1">
             <div className="relative inline-flex max-w-full items-center gap-2.5 rounded-xl border border-zinc-900/10 bg-zinc-900/[0.04] p-1.5 pr-2.5 dark:border-white/10 dark:bg-white/[0.05]">
@@ -240,6 +269,28 @@ export function StreamComposer({
                     aria-label="Composer actions"
                     className="chrome-frame absolute bottom-[calc(100%+12px)] left-0 z-30 min-w-[208px] rounded-2xl p-1.5"
                   >
+                    {onOpenListen && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onOpenListen();
+                        }}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-zinc-900 transition-colors hover:bg-zinc-950/[0.07] focus-visible:ring-2 focus-visible:ring-zinc-500 focus-visible:outline-none dark:text-zinc-100 dark:hover:bg-white/[0.08]"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Radio className="h-4 w-4 text-zinc-600 dark:text-zinc-400" strokeWidth={1.75} />
+                          <span>Listen</span>
+                        </span>
+                        {isListenRecording && (
+                          <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                            Active
+                          </span>
+                        )}
+                      </button>
+                    )}
+
                     {onOpenConnectors && (
                       <button
                         type="button"

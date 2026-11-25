@@ -19,6 +19,8 @@ import {
 import { mapRmsToVoiceEnergy } from '../lib/orbMath';
 import type { MemoryStoreSnapshot } from '../memory/store';
 import type { PueRepositorySnapshot } from '../pue/transport';
+import type { ListenMemoryTransportSnapshot } from '../listen/contextAdapter';
+import type { ListenSourceCitation } from '../listen/search';
 import type { MicStatus } from './useVoiceListener';
 
 export type LiveSessionState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking';
@@ -36,6 +38,8 @@ export interface LiveContextEnvelope {
   contextSummary?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  listenSnapshot?: ListenMemoryTransportSnapshot;
+  pinnedListenSessionId?: string | null;
   userId?: string;
   enabledToolkits?: string[];
   clientOrigin?: string;
@@ -71,7 +75,11 @@ interface LiveTokenPayload {
 }
 
 interface UseLiveStreamOptions {
-  onTurnMessage?: (role: 'user' | 'assistant', content: string) => void;
+  onTurnMessage?: (
+    role: 'user' | 'assistant',
+    content: string,
+    listenCitations?: ListenSourceCitation[],
+  ) => void;
   onMemorySync?: (
     snapshot: MemoryStoreSnapshot,
     pueSnapshot?: PueRepositorySnapshot,
@@ -145,6 +153,9 @@ export function useLiveStream({
   const sessionIdRef = useRef<string>('default_stream');
   const memorySnapshotRef = useRef<MemoryStoreSnapshot | undefined>(undefined);
   const pueSnapshotRef = useRef<PueRepositorySnapshot | undefined>(undefined);
+  const listenSnapshotRef = useRef<ListenMemoryTransportSnapshot | undefined>(undefined);
+  const pinnedListenSessionIdRef = useRef<string | null | undefined>(undefined);
+  const latestListenCitationsRef = useRef<ListenSourceCitation[]>([]);
   const userIdRef = useRef<string>('miruo-default-user');
   const enabledToolkitsRef = useRef<string[]>([]);
   const clientOriginRef = useRef<string>('');
@@ -190,6 +201,12 @@ export function useLiveStream({
     }
     if (env.pueSnapshot) {
       pueSnapshotRef.current = env.pueSnapshot;
+    }
+    if (env.listenSnapshot) {
+      listenSnapshotRef.current = env.listenSnapshot;
+    }
+    if (env.pinnedListenSessionId !== undefined) {
+      pinnedListenSessionIdRef.current = env.pinnedListenSessionId;
     }
     if (typeof env.userId === 'string' && env.userId.trim()) {
       userIdRef.current = env.userId.trim();
@@ -299,7 +316,12 @@ export function useLiveStream({
   const flushAssistantTranscript = useCallback(() => {
     const finalAssistant = interimAssistantRef.current.trim();
     if (finalAssistant) {
-      onTurnMessageRef.current?.('assistant', finalAssistant);
+      const citations = latestListenCitationsRef.current;
+      onTurnMessageRef.current?.(
+        'assistant',
+        finalAssistant,
+        citations.length > 0 ? citations : undefined,
+      );
       interimAssistantRef.current = '';
       setInterimAssistantText('');
     }
@@ -607,6 +629,10 @@ export function useLiveStream({
               ...(clientTimeZoneRef.current ? { clientTimeZone: clientTimeZoneRef.current } : {}),
               ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
               ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
+              ...(listenSnapshotRef.current ? { listenSnapshot: listenSnapshotRef.current } : {}),
+              ...(pinnedListenSessionIdRef.current !== undefined
+                ? { pinnedListenSessionId: pinnedListenSessionIdRef.current }
+                : {}),
             }),
           );
         };
@@ -627,6 +653,9 @@ export function useLiveStream({
             isConnectedRef.current = true;
             setIsConnected(true);
             setLiveError(null);
+            if (Array.isArray(data.listenCitations)) {
+              latestListenCitationsRef.current = data.listenCitations as ListenSourceCitation[];
+            }
 
             const micOk = await micPromise;
             if (myGen !== sessionGenerationRef.current) {
@@ -658,6 +687,10 @@ export function useLiveStream({
                   ...(clientTimeZoneRef.current ? { clientTimeZone: clientTimeZoneRef.current } : {}),
                   ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
                   ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
+                  ...(listenSnapshotRef.current ? { listenSnapshot: listenSnapshotRef.current } : {}),
+                  ...(pinnedListenSessionIdRef.current !== undefined
+                    ? { pinnedListenSessionId: pinnedListenSessionIdRef.current }
+                    : {}),
                 }),
               );
             } else if (micOk && !isMutedRef.current) {
@@ -713,6 +746,13 @@ export function useLiveStream({
             if (activeSourcesRef.current.size === 0) {
               setLiveState(isMicActiveRef.current && !isMutedRef.current ? 'listening' : 'idle');
             }
+          } else if (
+            msgType === 'listen_citations' &&
+            (Array.isArray(data.citations) || Array.isArray(data.listenCitations))
+          ) {
+            latestListenCitationsRef.current = (
+              Array.isArray(data.citations) ? data.citations : data.listenCitations
+            ) as ListenSourceCitation[];
           } else if (msgType === 'memory_sync' && data.memorySnapshot) {
             const syncedSnapshot = data.memorySnapshot as MemoryStoreSnapshot;
             const syncedPueSnapshot = data.pueSnapshot as PueRepositorySnapshot | undefined;
@@ -1368,6 +1408,10 @@ export function useLiveStream({
             clientOrigin: origin,
             ...(memorySnapshotRef.current ? { memorySnapshot: memorySnapshotRef.current } : {}),
             ...(pueSnapshotRef.current ? { pueSnapshot: pueSnapshotRef.current } : {}),
+            ...(listenSnapshotRef.current ? { listenSnapshot: listenSnapshotRef.current } : {}),
+            ...(pinnedListenSessionIdRef.current !== undefined
+              ? { pinnedListenSessionId: pinnedListenSessionIdRef.current }
+              : {}),
           }),
         );
         return;

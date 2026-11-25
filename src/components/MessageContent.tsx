@@ -1,8 +1,12 @@
 import { Fragment, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { ArrowUpRight, Check, Copy } from 'lucide-react';
+import { formatTimestampMmSs } from '../listen/chunker';
+import type { ListenSourceCitation } from '../listen/search';
 
 interface MessageContentProps {
   content: string;
+  listenCitations?: ListenSourceCitation[];
+  onOpenCitation?: (citation: ListenSourceCitation) => void;
 }
 
 function renderInline(text: string, keyPrefix: string) {
@@ -74,7 +78,11 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
   );
 }
 
-export function MessageContent({ content }: MessageContentProps) {
+export function MessageContent({
+  content,
+  listenCitations,
+  onOpenCitation,
+}: MessageContentProps) {
   const segments = content.split(/(```[\s\S]*?```)/g);
 
   return (
@@ -154,6 +162,31 @@ export function MessageContent({ content }: MessageContentProps) {
           );
         });
       })}
+
+      {listenCitations && listenCitations.length > 0 && onOpenCitation && (
+        <div
+          aria-label="Listen session sources"
+          className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-zinc-950/[0.08] pt-2 text-[11.5px] text-zinc-600 dark:border-white/[0.08] dark:text-zinc-400"
+        >
+          <span className="font-medium text-zinc-500 dark:text-zinc-400">Sources:</span>
+          {listenCitations.slice(0, 4).map((citation) => (
+            <button
+              key={citation.citationId}
+              type="button"
+              onClick={() => onOpenCitation(citation)}
+              title={citation.excerpt}
+              className="group inline-flex max-w-full items-center gap-1 text-left font-medium text-zinc-800 underline-offset-2 transition-colors hover:text-zinc-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-300 dark:hover:text-white"
+            >
+              <span className="truncate max-w-[200px]">{citation.sessionTitle}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-code shrink-0">
+                {citation.timestampLabel || formatTimestampMmSs(citation.startMs)}
+              </span>
+              <ArrowUpRight className="h-3 w-3 shrink-0 text-zinc-500 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

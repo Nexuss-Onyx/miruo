@@ -18,6 +18,8 @@ import {
   mergePueSnapshots,
   type PueRepositorySnapshot,
 } from '../pue/transport';
+import type { ListenSourceCitation } from '../listen/search';
+import type { ListenMemoryTransportSnapshot } from '../listen/contextAdapter';
 
 export type MessageRole = 'user' | 'assistant';
 
@@ -37,6 +39,8 @@ export interface ChatMessage {
   createdAt: number;
   attachment?: MessageAttachment;
   isError?: boolean;
+  listenSessionId?: string;
+  listenCitations?: ListenSourceCitation[];
 }
 
 export interface DayGroup {
@@ -61,6 +65,8 @@ export interface ContextPayload {
   sessionId?: string;
   memorySnapshot?: MemoryStoreSnapshot;
   pueSnapshot?: PueRepositorySnapshot;
+  listenSnapshot?: ListenMemoryTransportSnapshot;
+  pinnedListenSessionId?: string | null;
 }
 
 export const STREAM_STORAGE_KEY = 'miruo_stream_v1';
@@ -286,7 +292,11 @@ export function saveThread(messages: ChatMessage[]): void {
   if (typeof window === 'undefined' || !window.localStorage) {
     return;
   }
-  const persistable = messages.filter((m) => !m.isError && (m.content.trim().length > 0 || Boolean(m.attachment)));
+  const persistable = messages.filter(
+    (m) =>
+      !m.isError &&
+      (m.content.trim().length > 0 || Boolean(m.attachment) || Boolean(m.listenSessionId)),
+  );
   try {
     const serializable = persistable.map((m) => ({
       ...m,
@@ -307,6 +317,10 @@ export function saveThread(messages: ChatMessage[]): void {
         role: m.role,
         content: m.content,
         createdAt: m.createdAt,
+        ...(m.listenSessionId ? { listenSessionId: m.listenSessionId } : {}),
+        ...(m.listenCitations && m.listenCitations.length > 0
+          ? { listenCitations: m.listenCitations }
+          : {}),
       }));
       window.localStorage.setItem(STREAM_STORAGE_KEY, JSON.stringify(compact));
     } catch {

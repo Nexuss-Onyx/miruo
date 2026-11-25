@@ -4,6 +4,7 @@ import {
   Check,
   Contrast,
   Copy,
+  FileAudio,
   RotateCcw,
   Search,
   X,
@@ -13,7 +14,15 @@ import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
 import { ConnectorsModal } from './components/ConnectorsModal';
+import { ListenActivationModal } from './components/ListenActivationModal';
+import { ListenRecordingBanner } from './components/ListenRecordingBanner';
+import { ListenSessionCard } from './components/ListenSessionCard';
+import { ListenLibraryDrawer } from './components/ListenLibraryDrawer';
+import { ListenSessionModal } from './components/ListenSessionModal';
 import { useLiveStream } from './hooks/useLiveStream';
+import { useListenManager } from './hooks/useListenManager';
+import type { ListenSession } from './listen/contracts';
+import type { ListenSourceCitation } from './listen/search';
 import {
   getOrCreateMiruoUserId,
   loadEnabledConnectors,
@@ -65,6 +74,14 @@ export default function App() {
   const [liveSurface, setLiveSurface] = useState<'voice' | 'keyboard'>('voice');
   const [lastLiveAssistantText, setLastLiveAssistantText] = useState('');
   const [isConnectorsOpen, setIsConnectorsOpen] = useState(false);
+  const [isListenActivationOpen, setIsListenActivationOpen] = useState(false);
+  const [isStartingListen, setIsStartingListen] = useState(false);
+  const [isListenLibraryOpen, setIsListenLibraryOpen] = useState(false);
+  const [listenInspectorTarget, setListenInspectorTarget] = useState<{
+    sessionId: string;
+    chunkId?: string | null;
+    timestampMs?: number | null;
+  } | null>(null);
   const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null);
   const [miruoUserId] = useState<string>(() => getOrCreateMiruoUserId());
   const [enabledConnectors, setEnabledConnectors] = useState<string[]>(() =>
@@ -89,6 +106,43 @@ export default function App() {
   const enabledConnectorsAtModalOpenRef = useRef<string | null>(null);
   const authCompletedWhileOpenRef = useRef<boolean>(false);
   const pendingLiveTurnsRef = useRef<SyncClientMemoryTurn[]>([]);
+
+  const handleAttachStoppedListenSession = useCallback((stoppedSession: ListenSession) => {
+    setMessages((prev) => {
+      if (prev.some((m) => m.listenSessionId === stoppedSession.sessionId)) {
+        return prev;
+      }
+      const cardMessage: ChatMessage = {
+        id: createMessageId(),
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+        listenSessionId: stoppedSession.sessionId,
+      };
+      const next = [...prev, cardMessage];
+      messagesRef.current = next;
+      return next;
+    });
+    setIsHomeView(false);
+    isNearBottomRef.current = true;
+  }, []);
+
+  const listenManager = useListenManager({
+    userId: miruoUserId,
+    onSessionAttachedToStream: handleAttachStoppedListenSession,
+  });
+
+  const pinnedListenSessionSummary = useMemo(() => {
+    if (!listenManager.pinnedSessionId) return null;
+    const found = listenManager.sessionMap.get(listenManager.pinnedSessionId);
+    return found ? { sessionId: found.sessionId, title: found.title } : null;
+  }, [listenManager.pinnedSessionId, listenManager.sessionMap]);
+
+  const isListenRecordingActive =
+    Boolean(listenManager.activeSession) &&
+    (listenManager.recorderState === 'recording' ||
+      listenManager.recorderState === 'paused' ||
+      listenManager.recorderState === 'stopping');
 
   const hasMessages = messages.length > 0;
   const showEmptyState = !hasMessages || isHomeView || isLiveMode;
@@ -130,15 +184,17 @@ export default function App() {
       contextSummary: hierarchical.contextSummary,
       memorySnapshot: hierarchical.memorySnapshot,
       pueSnapshot: hierarchical.pueSnapshot,
+      listenSnapshot: listenManager.transportSnapshot,
+      pinnedListenSessionId: listenManager.pinnedSessionId,
       userId: miruoUserId,
       enabledToolkits: enabledConnectors,
       clientOrigin: typeof window !== 'undefined' ? window.location.origin : '',
       ...getClientTimeContext(),
     };
-  }, [enabledConnectors, miruoUserId]);
+  }, [enabledConnectors, listenManager.pinnedSessionId, listenManager.transportSnapshot, miruoUserId]);
 
   const handleLiveTurnMessage = useCallback(
-    (role: 'user' | 'assistant', content: string) => {
+    (role: 'user' | 'assistant', content: string, listenCitations?: ListenSourceCitation[]) => {
       const trimmed = content.trim();
       if (!trimmed) return;
       const msgId = createMessageId();
@@ -159,6 +215,9 @@ export default function App() {
             role,
             content: trimmed,
             createdAt,
+            ...(role === 'assistant' && listenCitations && listenCitations.length > 0
+              ? { listenCitations }
+              : {}),
           },
         ];
         messagesRef.current = next;
@@ -569,11 +628,16 @@ export default function App() {
 
       try {
         const payload = buildHierarchicalContextPayload(currentThread);
+        const listenSnapshot = await listenManager.getTransportSnapshot().catch(
+          () => listenManager.transportSnapshot,
+        );
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ...payload,
+            listenSnapshot,
+            pinnedListenSessionId: listenManager.pinnedSessionId,
             userId: miruoUserId,
             enabledToolkits: enabledConnectors,
             clientOrigin: window.location.origin,
@@ -627,6 +691,7 @@ export default function App() {
               memorySnapshot?: unknown;
               pueSnapshot?: unknown;
               pueProfileDeleted?: boolean;
+              listenCitations?: ListenSourceCitation[];
             };
 
             if (parsed.error) {
@@ -641,6 +706,14 @@ export default function App() {
               const snapshot = accumulated;
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, content: snapshot } : m)),
+              );
+            }
+            if (Array.isArray(parsed.listenCitations) && parsed.listenCitations.length > 0) {
+              const nextCitations = parsed.listenCitations;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, listenCitations: nextCitations } : m,
+                ),
               );
             }
             if (parsed.memorySnapshot) {
@@ -742,6 +815,7 @@ export default function App() {
       getLiveContextPayload,
       inputValue,
       isLiveMode,
+      listenManager,
       messages,
       miruoUserId,
       scrollToBottom,
@@ -793,6 +867,43 @@ export default function App() {
     setIsHomeView(true);
   }, [endLiveSession, flushPendingLiveSync]);
 
+  const handleOpenInspector = useCallback(
+    (sessionId: string, chunkId?: string | null, timestampMs?: number | null) => {
+      setListenInspectorTarget({ sessionId, chunkId, timestampMs });
+    },
+    [],
+  );
+
+  const handleOpenListenCitation = useCallback(
+    (citation: ListenSourceCitation) => {
+      setListenInspectorTarget({
+        sessionId: citation.sessionId,
+        chunkId: citation.chunkId,
+        timestampMs: citation.startMs,
+      });
+    },
+    [],
+  );
+
+  const handlePinListenSessionToDiscuss = useCallback(
+    (sessionId: string) => {
+      listenManager.setPinnedSessionId((prev) => (prev === sessionId ? null : sessionId));
+    },
+    [listenManager],
+  );
+
+  const handleDeleteListenSession = useCallback(
+    async (sessionId: string) => {
+      const removed = await listenManager.deleteSession(sessionId);
+      if (removed) {
+        setListenInspectorTarget((prev) => (prev?.sessionId === sessionId ? null : prev));
+        setMessages((prev) => prev.filter((m) => m.listenSessionId !== sessionId));
+      }
+      return removed;
+    },
+    [listenManager],
+  );
+
   return (
     <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
       {/* Subtle architectural monochrome surface sheen */}
@@ -827,6 +938,23 @@ export default function App() {
         </button>
 
         <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {!isLiveMode && (
+            <button
+              type="button"
+              onClick={() => setIsListenLibraryOpen(true)}
+              aria-label="Open Listen sessions library"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium whitespace-nowrap text-zinc-700 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
+            >
+              <FileAudio className="h-[15px] w-[15px]" strokeWidth={1.75} />
+              <span>Sessions</span>
+              {listenManager.sessions.length > 0 && (
+                <span className="font-mono-code text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {listenManager.sessions.length}
+                </span>
+              )}
+            </button>
+          )}
+
           {!showEmptyState && hasMessages && (
             <button
               type="button"
@@ -878,6 +1006,22 @@ export default function App() {
           )}
         </div>
       </header>
+
+      {/* Persistent Active Listen Recording Banner */}
+      {isListenRecordingActive && listenManager.activeSession && !isLiveMode && (
+        <ListenRecordingBanner
+          session={listenManager.activeSession}
+          recorderState={listenManager.recorderState}
+          activeDurationMs={listenManager.activeDurationMs}
+          audioLevel={listenManager.audioLevel}
+          segmentCount={listenManager.segmentCount}
+          passages={listenManager.liveTranscriptPassages}
+          interimText={listenManager.interimTranscriptText}
+          onPause={() => void listenManager.pauseListenSession()}
+          onResume={() => void listenManager.resumeListenSession()}
+          onStop={() => void listenManager.stopListenSession()}
+        />
+      )}
 
       {/* Quiet Inline Stream Search */}
       {isSearchOpen && !isLiveMode && (
@@ -1015,6 +1159,14 @@ export default function App() {
                   attachment={attachment}
                   onAttach={setAttachment}
                   onOpenConnectors={handleOpenConnectors}
+                  onOpenListen={() => {
+                    if (!isListenRecordingActive) {
+                      setIsListenActivationOpen(true);
+                    }
+                  }}
+                  isListenRecording={isListenRecordingActive}
+                  pinnedListenSession={pinnedListenSessionSummary}
+                  onClearPinnedListenSession={() => listenManager.setPinnedSessionId(null)}
                   enabledConnectorsCount={enabledConnectors.length}
                   onFocusStateChange={setIsComposerFocused}
                   showLiveTrigger={showEmptyState}
@@ -1110,6 +1262,28 @@ export default function App() {
                           );
                         }
 
+                        if (msg.listenSessionId) {
+                          const linkedSession = listenManager.sessionMap.get(msg.listenSessionId);
+                          if (!linkedSession) {
+                            return null;
+                          }
+                          return (
+                            <article key={msg.id} className="space-y-1.5">
+                              <ListenSessionCard
+                                session={linkedSession}
+                                chunkCount={
+                                  (listenManager.chunksBySession[linkedSession.sessionId] ?? []).length
+                                }
+                                isPinned={
+                                  listenManager.pinnedSessionId === linkedSession.sessionId
+                                }
+                                onOpen={(sid) => handleOpenInspector(sid)}
+                                onPinToDiscuss={handlePinListenSessionToDiscuss}
+                              />
+                            </article>
+                          );
+                        }
+
                         return (
                           <article key={msg.id} className="group flex items-start gap-2.5 sm:gap-3.5">
                             <div className="mt-0.5 shrink-0">
@@ -1133,7 +1307,11 @@ export default function App() {
                                   </button>
                                 </div>
                               ) : msg.content ? (
-                                <MessageContent content={msg.content} />
+                                <MessageContent
+                                  content={msg.content}
+                                  listenCitations={msg.listenCitations}
+                                  onOpenCitation={handleOpenListenCitation}
+                                />
                               ) : (
                                 <div
                                   aria-label={activeToolStatus || 'Miruo is thinking'}
@@ -1217,6 +1395,14 @@ export default function App() {
                 attachment={attachment}
                 onAttach={setAttachment}
                 onOpenConnectors={handleOpenConnectors}
+                onOpenListen={() => {
+                  if (!isListenRecordingActive) {
+                    setIsListenActivationOpen(true);
+                  }
+                }}
+                isListenRecording={isListenRecordingActive}
+                pinnedListenSession={pinnedListenSessionSummary}
+                onClearPinnedListenSession={() => listenManager.setPinnedSessionId(null)}
                 enabledConnectorsCount={enabledConnectors.length}
                 onFocusStateChange={setIsComposerFocused}
                 showLiveTrigger
@@ -1235,6 +1421,84 @@ export default function App() {
         recentConnectors={recentConnectors}
         onToggleConnector={handleToggleConnector}
         onClose={handleCloseConnectors}
+      />
+
+      <ListenActivationModal
+        isOpen={isListenActivationOpen}
+        isStarting={isStartingListen}
+        errorMessage={listenManager.recorderError}
+        onClose={() => setIsListenActivationOpen(false)}
+        onStart={async (input) => {
+          setIsStartingListen(true);
+          try {
+            await listenManager.startListenSession(input);
+            setIsListenActivationOpen(false);
+          } catch {
+            // Inline error displayed inside modal
+          } finally {
+            setIsStartingListen(false);
+          }
+        }}
+      />
+
+      <ListenLibraryDrawer
+        isOpen={isListenLibraryOpen}
+        sessions={listenManager.sessions}
+        chunksBySession={listenManager.chunksBySession}
+        passagesBySession={listenManager.passagesBySession}
+        pinnedSessionId={listenManager.pinnedSessionId}
+        isRecording={isListenRecordingActive}
+        onClose={() => setIsListenLibraryOpen(false)}
+        onStartNewListen={() => setIsListenActivationOpen(true)}
+        onDiscussSession={(sid) => {
+          listenManager.setPinnedSessionId(sid);
+          setIsHomeView(false);
+        }}
+        onSelectSession={(sid, chunkId, ts) => {
+          setIsListenLibraryOpen(false);
+          handleOpenInspector(sid, chunkId ?? null, ts ?? null);
+        }}
+      />
+
+      <ListenSessionModal
+        isOpen={Boolean(listenInspectorTarget)}
+        session={
+          listenInspectorTarget
+            ? listenManager.sessionMap.get(listenInspectorTarget.sessionId) ?? null
+            : null
+        }
+        chunks={
+          listenInspectorTarget
+            ? listenManager.chunksBySession[listenInspectorTarget.sessionId] ?? []
+            : []
+        }
+        passages={
+          listenInspectorTarget
+            ? listenManager.passagesBySession[listenInspectorTarget.sessionId] ?? []
+            : []
+        }
+        audioStore={listenManager.audioStore}
+        isPinned={
+          Boolean(listenInspectorTarget) &&
+          listenManager.pinnedSessionId === listenInspectorTarget?.sessionId
+        }
+        initialChunkId={listenInspectorTarget?.chunkId}
+        initialTimestampMs={listenInspectorTarget?.timestampMs}
+        onClose={() => setListenInspectorTarget(null)}
+        onPinToDiscuss={(sid) => {
+          listenManager.setPinnedSessionId(sid);
+          setIsHomeView(false);
+        }}
+        onRenameSession={listenManager.renameSession}
+        onAddBookmark={listenManager.addBookmark}
+        onRemoveBookmark={listenManager.removeBookmark}
+        onAddAnnotation={listenManager.addAnnotation}
+        onUpdateAnnotation={listenManager.updateAnnotation}
+        onDeleteAnnotation={listenManager.deleteAnnotation}
+        onCorrectPassage={listenManager.correctPassage}
+        onUpdateRetention={listenManager.updateRetention}
+        onRetryIncompleteTasks={listenManager.retryIncompleteTasks}
+        onDeleteSession={handleDeleteListenSession}
       />
     </div>
   );

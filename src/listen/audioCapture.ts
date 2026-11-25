@@ -331,6 +331,9 @@ export class ListenAudioCaptureEngine {
 
     const ctx = new AudioCtx();
     this.audioContext = ctx;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
     const source = ctx.createMediaStreamSource(stream);
     const muteGain = ctx.createGain();
     muteGain.gain.value = 0;
