@@ -56,7 +56,7 @@ const SILHOUETTE_PROFILE: ReadonlyArray<readonly [number, number]> = [
   [0.826, 0.170],
   [0.848, 0.176],
   [0.871, 0.183],
-  [0.893, 0.152],
+  [0.893, 0.164],
 ];
 
 function sampleProfileRadius(v: number): number {
@@ -82,11 +82,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * Builds the volumetric upper body + seated lap mesh matching the real Miruo silhouette,
- * with recessed face visor depth and front-projected real artwork UVs (and clean ceramic
- * wrap on the sides/back).
+ * scaled to dominate the mini chair with recessed face visor depth and seamless ceramic
+ * front-projected UVs.
  */
 function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.BufferGeometry {
-  const vSteps = 52;
+  const vSteps = 56;
   const radialSegs = 64;
   const vStart = 0.004;
   const vEnd = 0.893;
@@ -100,20 +100,19 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
     const v = vStart + (vEnd - vStart) * ringT;
     const r = sampleProfileRadius(v) * scaleH;
 
-    // Spine center traces upright back-supported posture then curves forward onto cushion
-    const lapBlend = smoothstep(0.66, 0.893, v);
-    const uprightProgress = Math.min(1, (v - vStart) / (0.72 - vStart));
+    // Gentle forward curve at the hips so the robe drapes naturally over the cushion
+    // without pinching or creasing across the torso
+    const lapBlend = smoothstep(0.60, 0.893, v);
+    const uprightProgress = Math.min(1, (v - vStart) / (0.78 - vStart));
 
-    // Upright height above cushion + seated lap glide forward across seat
-    const uprightY = seatTopY + (1 - uprightProgress) * (0.74 * scaleH) + 0.065 * scaleH;
-    const lapY = seatTopY + 0.068 * scaleH;
+    const uprightY = seatTopY + (1 - uprightProgress) * (0.76 * scaleH) + 0.06 * scaleH;
+    const lapY = seatTopY + 0.032 * scaleH;
     const centerY = uprightY * (1 - lapBlend) + lapY * lapBlend;
 
-    const baseZ = -0.08 + uprightProgress * 0.03;
-    const centerZ = baseZ + lapBlend * 0.255;
+    const baseZ = -0.02 + uprightProgress * 0.03;
+    const centerZ = baseZ + lapBlend * 0.14;
 
-    // Tilt ring plane progressively forward along the seated lap curve
-    const pitchForward = lapBlend * 1.18;
+    const pitchForward = lapBlend * 0.36;
     const cosP = Math.cos(pitchForward);
     const sinP = Math.sin(pitchForward);
 
@@ -128,11 +127,10 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
       const sinPhi = Math.sin(phi); // X axis (0 = front/back, +1 = right, -1 = left)
       const cosPhi = Math.cos(phi); // Z axis (+1 = front +Z, -1 = back -Z)
 
-      // Slightly flatten depth on torso while keeping spherical hood
+      // Spherical oversized hood, gently contoured torso
       const depthScale = v < 0.46 ? 0.96 : 0.78;
       let localX = r * sinPhi;
       let localZ = r * depthScale * cosPhi;
-      let localY = 0;
 
       // Subtle 3D recess inside the hood visor opening on front hemisphere
       if (visorY > 0 && cosPhi > 0.35) {
@@ -141,22 +139,20 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
         localZ -= recess;
       }
 
-      // Rotate ring cross-section forward along the seated lap
-      const rotY = localY * cosP - localZ * sinP;
-      const rotZ = localY * sinP + localZ * cosP;
+      const rotY = -localZ * sinP;
+      const rotZ = localZ * cosP;
 
       let wx = localX;
       let wy = centerY + rotY;
       const wz = centerZ + rotZ;
 
-      // Keep seated bottom flush on seat cushion without sinking underneath
-      if (lapBlend > 0.15 && wy < seatTopY + 0.002) {
-        wy = seatTopY + 0.002;
+      // Keep seated robe hem resting cleanly on the cushion surface
+      if (lapBlend > 0.25 && wy < seatTopY + 0.004) {
+        wy = seatTopY + 0.004;
       }
 
-      // Slightly tuck the very bottom hem cap inward so it closes cleanly on the cushion
       if (iy === vSteps) {
-        wx *= 0.88;
+        wx *= 0.92;
       }
 
       positions.push(wx, wy, wz);
@@ -166,7 +162,6 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
       if (cosPhi >= 0) {
         u = 0.5 + (localX / scaleH) / MASCOT_ASPECT;
       } else {
-        // Blend smoothly from rim toward outer ceramic tone on back
         const backDepth = Math.abs(cosPhi);
         const rimU = 0.5 + Math.sign(sinPhi || 1) * rU * (0.95 - backDepth * 0.03);
         const frontEdgeU = 0.5 + (localX / scaleH) / MASCOT_ASPECT;
@@ -192,7 +187,7 @@ function createSeatedTorsoGeometry(seatTopY: number, scaleH: number): THREE.Buff
 
   // Close crown top cap cleanly
   const topCenterIdx = positions.length / 3;
-  positions.push(0, seatTopY + 0.74 * scaleH + 0.068 * scaleH, -0.08);
+  positions.push(0, seatTopY + 0.76 * scaleH + 0.062 * scaleH, -0.02);
   uvs.push(0.5, 1 - vStart);
   for (let ix = 0; ix < radialSegs; ix += 1) {
     indices.push(topCenterIdx, ix + 1, ix);
@@ -230,9 +225,9 @@ function remapGeometryUvs(
 }
 
 /**
- * Builds the seated 3D Miruo mascot sized to sit naturally on the mini chair cushion,
- * with folded thighs, knee pivots over the cushion lip, and dangling legs/shoes slightly
- * above the floor.
+ * Builds the oversized seated 3D Miruo mascot dominating the mini chair,
+ * with folded legs emerging cleanly beneath the robe hem over the cushion lip
+ * and dangling shoes slightly above the floor.
  */
 export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
   const root = new THREE.Group();
@@ -256,46 +251,47 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
     return geo;
   };
 
-  const scaleH = 0.86;
+  // Larger scale so Miruo dominates the compact mini chair
+  const scaleH = 1.48;
   const torsoGeo = trackGeo(createSeatedTorsoGeometry(seatTopY, scaleH));
   const torsoMesh = new THREE.Mesh(torsoGeo, material);
   torsoMesh.castShadow = true;
   torsoMesh.receiveShadow = true;
   torsoGroup.add(torsoMesh);
 
-  // Folded thighs resting forward along the seat cushion under the robe lap
-  const thighGeo = trackGeo(new THREE.CapsuleGeometry(0.056, 0.16, 10, 20));
+  // Folded thighs tucked smoothly under the robe lap out to the front cushion lip
+  const thighGeo = trackGeo(new THREE.CapsuleGeometry(0.062, 0.18, 10, 20));
   remapGeometryUvs(thighGeo, 0.34, 0.44, 0.90, 0.94);
 
-  const shinGeo = trackGeo(new THREE.CapsuleGeometry(0.052, 0.36, 10, 22));
+  const shinGeo = trackGeo(new THREE.CapsuleGeometry(0.06, 0.34, 10, 22));
   remapGeometryUvs(shinGeo, 0.34, 0.44, 0.905, 0.955);
 
-  const shoeGeo = trackGeo(new THREE.CapsuleGeometry(0.054, 0.068, 10, 20));
+  const shoeGeo = trackGeo(new THREE.CapsuleGeometry(0.062, 0.08, 10, 20));
   remapGeometryUvs(shoeGeo, 0.33, 0.45, 0.955, 0.992);
 
-  const kneeY = seatTopY + 0.048;
-  const kneeZ = 0.365;
-  const legOffsetX = 0.068;
+  const kneeY = seatTopY + 0.036;
+  const kneeZ = 0.385;
+  const legOffsetX = 0.082;
 
   const createFoldedLeg = (side: -1 | 1): THREE.Group => {
     const x = side * legOffsetX;
 
-    // Horizontal thigh from hip forward to the front lip of the cushion
+    // Horizontal thigh concealed seamlessly under robe lap and bending into knee
     const thighMesh = new THREE.Mesh(thighGeo, material);
     thighMesh.rotation.x = Math.PI / 2;
-    thighMesh.position.set(x, kneeY, 0.245);
+    thighMesh.position.set(x, kneeY, 0.26);
     thighMesh.castShadow = true;
     thighMesh.receiveShadow = true;
     torsoGroup.add(thighMesh);
 
-    // Knee hinge pivot at front edge of seat cushion
+    // Knee hinge pivot right at the front lip of the seat cushion
     const kneePivot = new THREE.Group();
     kneePivot.position.set(x, kneeY, kneeZ);
     root.add(kneePivot);
 
-    // Dangling shin hanging down from knee (leaves shoes slightly above floor y = 0)
+    // Chunky dangling shin hanging down from knee (shoes rest slightly above floor y = 0)
     const shinMesh = new THREE.Mesh(shinGeo, material);
-    shinMesh.position.set(0, -0.23, 0.008);
+    shinMesh.position.set(0, -0.22, 0.008);
     shinMesh.castShadow = true;
     shinMesh.receiveShadow = true;
     kneePivot.add(shinMesh);
@@ -303,8 +299,8 @@ export function buildSeatedMiruoMascot(seatTopY: number): SeatedMascotAssembly {
     // Rounded ceramic shoe pointing slightly forward (+Z)
     const shoeMesh = new THREE.Mesh(shoeGeo, material);
     shoeMesh.rotation.x = Math.PI / 2;
-    shoeMesh.scale.set(1.06, 1.0, 0.86);
-    shoeMesh.position.set(0, -0.45, 0.032);
+    shoeMesh.scale.set(1.04, 1.0, 0.85);
+    shoeMesh.position.set(0, -0.435, 0.036);
     shoeMesh.castShadow = true;
     shoeMesh.receiveShadow = true;
     kneePivot.add(shoeMesh);

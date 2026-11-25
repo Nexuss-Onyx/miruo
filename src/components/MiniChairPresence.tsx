@@ -12,8 +12,8 @@ interface MiniChairPresenceProps {
   fullScreen?: boolean;
 }
 
-const COMPACT_CAMERA_POS = new THREE.Vector3(0.18, 0.72, 1.95);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.24, 0.84, 2.38);
+const COMPACT_CAMERA_POS = new THREE.Vector3(0.16, 0.72, 1.85);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0.22, 0.82, 2.15);
 const TARGET_POS = new THREE.Vector3(0, 0.44, 0.02);
 
 function detectSoftwareWebGl(): boolean {
@@ -117,7 +117,7 @@ export function MiniChairPresence({
     const contactTexture = createContactShadowTexture();
     contactTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-    const chairContactGeo = new THREE.PlaneGeometry(0.92, 0.92);
+    const chairContactGeo = new THREE.PlaneGeometry(0.76, 0.76);
     const chairContactMat = new THREE.MeshBasicMaterial({
       map: contactTexture,
       transparent: true,
@@ -129,23 +129,23 @@ export function MiniChairPresence({
     chairContactMesh.position.set(0, 0.002, 0);
     scene.add(chairContactMesh);
 
-    // Compact slate-grey chair centered on the floor
+    // Smaller mini slate-grey chair centered on the floor under the larger mascot
     const chair = buildMiniChair('grey');
-    chair.root.scale.setScalar(0.62);
+    chair.root.scale.setScalar(0.48);
     chair.root.position.set(0, 0, 0);
     scene.add(chair.root);
 
     // Soft seat-cushion contact shadow beneath seated Miruo
-    const seatContactGeo = new THREE.PlaneGeometry(0.5, 0.5);
+    const seatContactGeo = new THREE.PlaneGeometry(0.66, 0.66);
     const seatContactMat = new THREE.MeshBasicMaterial({
       map: contactTexture,
       transparent: true,
       depthWrite: false,
-      opacity: 0.45,
+      opacity: 0.48,
     });
     const seatContactMesh = new THREE.Mesh(seatContactGeo, seatContactMat);
     seatContactMesh.rotation.x = -Math.PI / 2;
-    seatContactMesh.position.set(0, 0.222, 0.04);
+    seatContactMesh.position.set(0, 0.222, 0.06);
     chair.upperGroup.add(seatContactMesh);
 
     // Smaller seated Miruo sitting on the chair with folded dangling legs above the floor
