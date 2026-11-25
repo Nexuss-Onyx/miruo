@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildMiniChair, createContactShadowTexture } from '../lib/chair3d';
+import { buildMiruoMascot3D } from '../lib/mascot3d';
 
 interface MiniChairPresenceProps {
   liveMode?: boolean;
@@ -10,9 +11,9 @@ interface MiniChairPresenceProps {
   fullScreen?: boolean;
 }
 
-const COMPACT_CAMERA_POS = new THREE.Vector3(0, 0.76, 2.35);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0, 0.82, 3.35);
-const TARGET_POS = new THREE.Vector3(0, 0.46, -0.04);
+const COMPACT_CAMERA_POS = new THREE.Vector3(0, 0.96, 2.5);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0, 1.18, 3.25);
+const TARGET_POS = new THREE.Vector3(0, 0.48, -0.02);
 
 function detectSoftwareWebGl(): boolean {
   const canvas = document.createElement('canvas');
@@ -47,11 +48,12 @@ export function MiniChairPresence({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.08;
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = false;
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -74,8 +76,8 @@ export function MiniChairPresence({
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.enableZoom = fullScreen;
-    controls.minDistance = 1.4;
-    controls.maxDistance = 5.0;
+    controls.minDistance = 1.5;
+    controls.maxDistance = 5.2;
     controls.enablePan = false;
     controls.minPolarAngle = 0.25;
     controls.maxPolarAngle = Math.PI * 0.48;
@@ -84,30 +86,71 @@ export function MiniChairPresence({
     const hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x94a3b8, 0.85);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ec, 1.9);
-    keyLight.position.set(2.4, 4.0, 2.5);
+    const keyLight = new THREE.DirectionalLight(0xfff7ec, 1.85);
+    keyLight.position.set(2.2, 4.2, 2.8);
+    keyLight.castShadow = !isSoftwareGl;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 10;
+    keyLight.shadow.camera.left = -1.8;
+    keyLight.shadow.camera.right = 1.8;
+    keyLight.shadow.camera.top = 1.8;
+    keyLight.shadow.camera.bottom = -1.8;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.02;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.8);
+    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.78);
     rimLight.position.set(-2.5, 2.0, -2.5);
     scene.add(rimLight);
 
+    // Transparent shadow-receiving floor plane + soft radial contact shadows
+    const shadowFloorGeo = new THREE.PlaneGeometry(6, 6);
+    const shadowFloorMat = new THREE.ShadowMaterial({ opacity: 0.14 });
+    const shadowFloorMesh = new THREE.Mesh(shadowFloorGeo, shadowFloorMat);
+    shadowFloorMesh.rotation.x = -Math.PI / 2;
+    shadowFloorMesh.position.y = 0;
+    shadowFloorMesh.receiveShadow = true;
+    scene.add(shadowFloorMesh);
+
     const contactTexture = createContactShadowTexture();
     contactTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    const contactGeo = new THREE.PlaneGeometry(1.38, 1.38);
-    const contactMat = new THREE.MeshBasicMaterial({
+
+    const chairContactGeo = new THREE.PlaneGeometry(0.96, 0.96);
+    const chairContactMat = new THREE.MeshBasicMaterial({
       map: contactTexture,
       transparent: true,
       depthWrite: false,
-      opacity: 0.55,
+      opacity: 0.5,
     });
-    const contactMesh = new THREE.Mesh(contactGeo, contactMat);
-    contactMesh.rotation.x = -Math.PI / 2;
-    contactMesh.position.set(0, 0.002, -0.02);
-    scene.add(contactMesh);
+    const chairContactMesh = new THREE.Mesh(chairContactGeo, chairContactMat);
+    chairContactMesh.rotation.x = -Math.PI / 2;
+    chairContactMesh.position.set(0, 0.002, -0.35);
+    scene.add(chairContactMesh);
 
+    const mascotContactGeo = new THREE.PlaneGeometry(0.76, 0.76);
+    const mascotContactMat = new THREE.MeshBasicMaterial({
+      map: contactTexture,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.52,
+    });
+    const mascotContactMesh = new THREE.Mesh(mascotContactGeo, mascotContactMat);
+    mascotContactMesh.rotation.x = -Math.PI / 2;
+    mascotContactMesh.position.set(0, 0.003, 0.34);
+    scene.add(mascotContactMesh);
+
+    // Small slate-grey chair behind
     const chair = buildMiniChair('grey');
+    chair.root.scale.setScalar(0.68);
+    chair.root.position.set(0, 0, -0.34);
     scene.add(chair.root);
+
+    // Standing Miruo mascot directly in front of the small chair
+    const mascot = buildMiruoMascot3D();
+    mascot.root.scale.setScalar(0.95);
+    mascot.root.position.set(0, 0, 0.34);
+    scene.add(mascot.root);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -197,8 +240,13 @@ export function MiniChairPresence({
       controls.removeEventListener('change', handleControlChange);
       controls.dispose();
       chair.dispose();
-      contactGeo.dispose();
-      contactMat.dispose();
+      mascot.dispose();
+      shadowFloorGeo.dispose();
+      shadowFloorMat.dispose();
+      chairContactGeo.dispose();
+      chairContactMat.dispose();
+      mascotContactGeo.dispose();
+      mascotContactMat.dispose();
       contactTexture.dispose();
       envTarget.dispose();
       renderer.dispose();
@@ -211,7 +259,7 @@ export function MiniChairPresence({
   if (fullScreen) {
     return (
       <div
-        aria-label="3D mini chair"
+        aria-label="3D mini chair with Miruo mascot"
         className="relative h-full w-full flex-1"
       >
         <div
@@ -229,7 +277,7 @@ export function MiniChairPresence({
 
   return (
     <div
-      aria-label="3D mini chair"
+      aria-label="3D mini chair with Miruo mascot"
       className={`relative mx-auto flex shrink-0 items-center justify-center transition-[width,height] duration-300 ${sizeClass}`}
     >
       <div
