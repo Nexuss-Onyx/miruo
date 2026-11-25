@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildMiniChair, createContactShadowTexture } from '../lib/chair3d';
-import { buildMiruoMascot3D } from '../lib/mascot3d';
+import { createRealMascotTexture, MASCOT_ASPECT } from '../lib/mascotTexture';
 
 interface MiniChairPresenceProps {
   liveMode?: boolean;
@@ -11,9 +11,9 @@ interface MiniChairPresenceProps {
   fullScreen?: boolean;
 }
 
-const COMPACT_CAMERA_POS = new THREE.Vector3(0, 0.96, 2.5);
-const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0, 1.18, 3.25);
-const TARGET_POS = new THREE.Vector3(0, 0.48, -0.02);
+const COMPACT_CAMERA_POS = new THREE.Vector3(0, 0.85, 2.35);
+const FULLSCREEN_CAMERA_POS = new THREE.Vector3(0, 0.92, 2.75);
+const TARGET_POS = new THREE.Vector3(0, 0.45, -0.02);
 
 function detectSoftwareWebGl(): boolean {
   const canvas = document.createElement('canvas');
@@ -76,8 +76,8 @@ export function MiniChairPresence({
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.enableZoom = fullScreen;
-    controls.minDistance = 1.5;
-    controls.maxDistance = 5.2;
+    controls.minDistance = 1.4;
+    controls.maxDistance = 5.0;
     controls.enablePan = false;
     controls.minPolarAngle = 0.25;
     controls.maxPolarAngle = Math.PI * 0.48;
@@ -116,41 +116,50 @@ export function MiniChairPresence({
     const contactTexture = createContactShadowTexture();
     contactTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-    const chairContactGeo = new THREE.PlaneGeometry(0.96, 0.96);
+    const chairContactGeo = new THREE.PlaneGeometry(0.76, 0.76);
     const chairContactMat = new THREE.MeshBasicMaterial({
+      map: contactTexture,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.48,
+    });
+    const chairContactMesh = new THREE.Mesh(chairContactGeo, chairContactMat);
+    chairContactMesh.rotation.x = -Math.PI / 2;
+    chairContactMesh.position.set(0, 0.002, -0.33);
+    scene.add(chairContactMesh);
+
+    const mascotContactGeo = new THREE.PlaneGeometry(0.62, 0.62);
+    const mascotContactMat = new THREE.MeshBasicMaterial({
       map: contactTexture,
       transparent: true,
       depthWrite: false,
       opacity: 0.5,
     });
-    const chairContactMesh = new THREE.Mesh(chairContactGeo, chairContactMat);
-    chairContactMesh.rotation.x = -Math.PI / 2;
-    chairContactMesh.position.set(0, 0.002, -0.35);
-    scene.add(chairContactMesh);
-
-    const mascotContactGeo = new THREE.PlaneGeometry(0.76, 0.76);
-    const mascotContactMat = new THREE.MeshBasicMaterial({
-      map: contactTexture,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.52,
-    });
     const mascotContactMesh = new THREE.Mesh(mascotContactGeo, mascotContactMat);
     mascotContactMesh.rotation.x = -Math.PI / 2;
-    mascotContactMesh.position.set(0, 0.003, 0.34);
+    mascotContactMesh.position.set(0, 0.003, 0.28);
     scene.add(mascotContactMesh);
 
-    // Small slate-grey chair behind
+    // Smaller slate-grey mini chair behind
     const chair = buildMiniChair('grey');
-    chair.root.scale.setScalar(0.68);
-    chair.root.position.set(0, 0, -0.34);
+    chair.root.scale.setScalar(0.52);
+    chair.root.position.set(0, 0, -0.32);
     scene.add(chair.root);
 
-    // Standing Miruo mascot directly in front of the small chair
-    const mascot = buildMiruoMascot3D();
-    mascot.root.scale.setScalar(0.95);
-    mascot.root.position.set(0, 0, 0.34);
-    scene.add(mascot.root);
+    // Real Miruo mascot standing directly in front of the smaller chair
+    const mascotHeight = 1.0;
+    const mascotMaterial = new THREE.SpriteMaterial({
+      transparent: true,
+      toneMapped: false,
+      depthWrite: true,
+      alphaTest: 0.05,
+      visible: false,
+    });
+    const mascotSprite = new THREE.Sprite(mascotMaterial);
+    mascotSprite.center.set(0.5, 0);
+    mascotSprite.scale.set(mascotHeight * MASCOT_ASPECT, mascotHeight, 1);
+    mascotSprite.position.set(0, 0, 0.28);
+    scene.add(mascotSprite);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -160,6 +169,8 @@ export function MiniChairPresence({
     let isDisposed = false;
     let renderBusy = false;
     let renderDirty = false;
+    let activeMascotTexture: THREE.CanvasTexture | null = null;
+    let textureLoadToken = 0;
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -213,6 +224,39 @@ export function MiniChairPresence({
       });
     }
 
+    const loadMascotForTheme = () => {
+      const token = ++textureLoadToken;
+      const isDark = document.documentElement.classList.contains('dark');
+      createRealMascotTexture(isDark)
+        .then((texture) => {
+          if (isDisposed || token !== textureLoadToken) {
+            texture.dispose();
+            return;
+          }
+          texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+          const prev = activeMascotTexture;
+          activeMascotTexture = texture;
+          mascotMaterial.map = texture;
+          mascotMaterial.visible = true;
+          mascotMaterial.needsUpdate = true;
+          prev?.dispose();
+          requestRender();
+        })
+        .catch(() => {
+          // Keep scene responsive even if texture creation fails
+        });
+    };
+
+    loadMascotForTheme();
+
+    const themeObserver = new MutationObserver(() => {
+      loadMascotForTheme();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+
     const handleControlChange = () => {
       requestRender();
     };
@@ -236,11 +280,13 @@ export function MiniChairPresence({
       isDisposed = true;
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
+      themeObserver.disconnect();
       resizeObserver.disconnect();
       controls.removeEventListener('change', handleControlChange);
       controls.dispose();
       chair.dispose();
-      mascot.dispose();
+      activeMascotTexture?.dispose();
+      mascotMaterial.dispose();
       shadowFloorGeo.dispose();
       shadowFloorMat.dispose();
       chairContactGeo.dispose();
