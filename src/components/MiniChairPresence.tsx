@@ -84,11 +84,12 @@ export function MiniChairPresence({
     controls.maxPolarAngle = Math.PI * 0.48;
     controls.update();
 
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x94a3b8, 0.92);
+    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x7c8694, 0.72);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ec, 1.55);
-    keyLight.position.set(2.2, 4.2, 2.8);
+    // Top-left-front key light matching the natural studio lighting on Miruo's artwork
+    const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.38);
+    keyLight.position.set(-2.1, 3.8, 2.6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 0.5;
@@ -101,12 +102,12 @@ export function MiniChairPresence({
     keyLight.shadow.normalBias = 0.018;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xf8fafc, 0.42);
-    fillLight.position.set(-1.6, 1.5, 2.4);
+    const fillLight = new THREE.DirectionalLight(0xf1f5f9, 0.32);
+    fillLight.position.set(1.8, 1.4, 2.2);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.72);
-    rimLight.position.set(-2.5, 2.0, -2.5);
+    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.52);
+    rimLight.position.set(2.2, 2.2, -2.5);
     scene.add(rimLight);
 
     // Transparent shadow-receiving floor plane + soft radial contact shadows
@@ -285,6 +286,10 @@ export function MiniChairPresence({
     const loadMascotForTheme = () => {
       const token = ++textureLoadToken;
       const isDark = document.documentElement.classList.contains('dark');
+      renderer.toneMappingExposure = isDark ? 0.96 : 1.04;
+      keyLight.intensity = isDark ? 1.24 : 1.42;
+      fillLight.intensity = isDark ? 0.24 : 0.36;
+      hemiLight.intensity = isDark ? 0.62 : 0.78;
       createMiruoSurfaceTexture(isDark)
         .then((texture) => {
           if (isDisposed || token !== textureLoadToken) {
@@ -294,7 +299,7 @@ export function MiniChairPresence({
           texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
           const prev = activeMascotTexture;
           activeMascotTexture = texture;
-          mascot.setSurfaceTexture(texture);
+          mascot.setSurfaceTexture(texture, isDark);
           prev?.dispose();
           if (isSoftwareGl) {
             renderer.render(scene, camera);
