@@ -65,17 +65,17 @@ All post-transcription understanding—contextual chunk boundary detection, stru
 ## Phase 2 (L2) — Durable Audio Capture, IndexedDB Segmented Storage & Crash Recovery
 **Goal:** Build a streaming, memory-bounded audio acquisition and persistence layer supporting 2+ hour sessions, pause/resume, zero audio loss on transcription/LLM failure, and browser crash recovery (`LSN-03`, `LSN-04`, `LSN-07`, `LSN-18`, `LSN-19`).
 
-- [ ] **2.1 IndexedDB Segmented Media & Session Store (`src/listen/audioStore.ts`, `src/listen/sessionStore.ts`)**
+- [x] **2.1 IndexedDB Segmented Media & Session Store (`src/listen/audioStore.ts`, `src/listen/sessionStore.ts`)**
   - Implement an IndexedDB storage engine (`miruo_listen_db_v1`) with separate object stores:
     - `audio_segments` (binary `Blob` / `Uint8Array` technical segments keyed by `segId`, indexed by `sessionId` + `index`) — never stored in `localStorage` or held whole in React state/RAM.
     - `sessions`, `passages`, `chunks`, `pending_jobs` (structured metadata & recovery checkpoints, strictly scoped by `userId`).
   - Support cascading deletion (`deleteSessionAndAudio`), retention policy enforcement, and streaming range/segment playback URLs (`URL.createObjectURL` per active segment, revoked on cleanup).
-- [ ] **2.2 Continuous Audio Acquisition Engine (`src/listen/audioCapture.ts`, `src/hooks/useListenRecorder.ts`)**
+- [x] **2.2 Continuous Audio Acquisition Engine (`src/listen/audioCapture.ts`, `src/hooks/useListenRecorder.ts`)**
   - Capture microphone input via `MediaRecorder` / `AudioWorklet` producing rolling technical audio segments (e.g., 15–30s self-contained chunks + live 16kHz PCM stream frames for real-time transcription).
   - Support explicit activation, consent confirmation gate, Pause / Resume (tracking `activeDurationMs` accurately without clock drift), and Stop.
   - Flush each completed technical segment to IndexedDB immediately before queuing transcription, ensuring transcription/network errors never drop original audio.
   - Handle `visibilitychange` / `beforeunload` emergency segment flush and interrupted-session recovery on app reopen (`recording` → `partial` / resumable state).
-- [ ] **2.3 Unit Tests (`src/listen/storage.test.ts`)**
+- [x] **2.3 Unit Tests (`src/listen/storage.test.ts`)**
   - Verify segmented persistence contract, active-duration pause/resume math, independent audio-vs-derived-data deletion, and recovery of incomplete sessions without duplicating segments.
 
 ---
