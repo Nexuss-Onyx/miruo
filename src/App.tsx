@@ -15,6 +15,7 @@ import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
 import { MiniChairPresence } from './components/MiniChairPresence';
 import { PlayVoiceIcon } from './components/PlayVoiceIcon';
 import { MicVoiceIcon } from './components/MicVoiceIcon';
+import { ListenSessionsPanel } from './components/ListenSessionsPanel';
 import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
@@ -84,6 +85,7 @@ export default function App() {
   const [isListenActivationOpen, setIsListenActivationOpen] = useState(false);
   const [isStartingListen, setIsStartingListen] = useState(false);
   const [isListenLibraryOpen, setIsListenLibraryOpen] = useState(false);
+  const [isSessionsPanelOpen, setIsSessionsPanelOpen] = useState(false);
   const [listenInspectorTarget, setListenInspectorTarget] = useState<{
     sessionId: string;
     chunkId?: string | null;
@@ -964,13 +966,14 @@ export default function App() {
           <div className="absolute right-4 top-4 z-30 flex items-center gap-1.5">
             <button
               type="button"
-              onClick={handleListenPrimaryAction}
-              disabled={listenManager.recorderState === 'stopping'}
-              aria-label={isListenActivelyRecording ? 'Recording in progress' : 'Voice record'}
+              onClick={() => setIsSessionsPanelOpen((v) => !v)}
+              aria-label={isSessionsPanelOpen ? 'Close sessions' : 'Open sessions'}
               className={`inline-flex h-9 w-9 items-center justify-center rounded-full backdrop-blur-sm transition-all ${
-                isListenActivelyRecording
-                  ? 'animate-pulse text-red-500 dark:text-red-400'
-                  : 'text-zinc-400 hover:bg-zinc-950/[0.08] hover:text-zinc-600 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
+                isSessionsPanelOpen
+                  ? 'bg-zinc-950/[0.08] text-zinc-700 dark:bg-white/[0.12] dark:text-zinc-200'
+                  : isListenActivelyRecording
+                    ? 'animate-pulse text-red-500 dark:text-red-400'
+                    : 'text-zinc-400 hover:bg-zinc-950/[0.08] hover:text-zinc-600 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
               }`}
             >
               <MicVoiceIcon className="h-[18px] w-[18px]" />
@@ -984,6 +987,19 @@ export default function App() {
               <X size={18} strokeWidth={2} />
             </button>
           </div>
+
+          {/* Liquid-glass sessions panel — drops from MicVoice icon */}
+          <ListenSessionsPanel
+            isOpen={isSessionsPanelOpen}
+            sessions={listenManager.sessions}
+            onClose={() => setIsSessionsPanelOpen(false)}
+            onSelectSession={(sid) => {
+              setIsSessionsPanelOpen(false);
+              listenManager.setPinnedSessionId(sid);
+              setShow3DChair(false);
+              setIsHomeView(false);
+            }}
+          />
 
           {/* Prominent Play + small Voice Listen control & machined category pills below the 3D scene */}
           <div className="pointer-events-none fixed inset-x-0 top-[55%] z-20 flex flex-col items-center gap-6 px-4">
