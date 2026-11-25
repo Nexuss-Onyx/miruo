@@ -110,7 +110,7 @@ export function buildMiniChair(initialFinish: ChairFinish = 'grey'): ChairAssemb
 
   // Ground reference dimensions (in scene units, sitting flush at y = 0)
   const wheelRadius = 0.095;
-  const legLength = 0.43;
+  const legLength = 0.48;
   const hubY = 0.21;
   const stemHeight = 0.18;
   const seatBottomY = hubY + stemHeight;

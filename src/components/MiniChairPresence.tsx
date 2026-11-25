@@ -145,10 +145,10 @@ export function MiniChairPresence({
     });
     const seatContactMesh = new THREE.Mesh(seatContactGeo, seatContactMat);
     seatContactMesh.rotation.x = -Math.PI / 2;
-    seatContactMesh.position.set(0, 0.222, 0.06);
+    seatContactMesh.position.set(0, 0.222, -0.02);
     chair.upperGroup.add(seatContactMesh);
 
-    // Smaller seated Miruo sitting on the chair with folded dangling legs above the floor
+    // Larger seated Miruo sitting on the chair with folded dangling legs above the floor
     const mascot = buildSeatedMiruoMascot(0.22);
     chair.upperGroup.add(mascot.root);
 
@@ -157,18 +157,20 @@ export function MiniChairPresence({
     }
 
     // Coupled spring-damper + pendulum physics state
+    // Note: in Three.js, negative knee rotation.x swings hanging legs forward (+Z)
+    // away from the chair base, while positive rotation.x hits the chair base.
     const baseUpperY = chair.upperGroup.position.y;
     const physics = {
       bounceY: 0.045,
       bounceVel: -0.18,
-      pitchX: -0.05,
-      pitchVelX: 0.12,
+      pitchX: -0.04,
+      pitchVelX: 0.1,
       swivelY: 0.0,
-      swivelVelY: 0.22,
-      leftLegAngle: 0.26,
-      leftLegVel: -0.6,
-      rightLegAngle: 0.14,
-      rightLegVel: -0.35,
+      swivelVelY: 0.2,
+      leftLegAngle: -0.24,
+      leftLegVel: 0.55,
+      rightLegAngle: -0.14,
+      rightLegVel: 0.35,
     };
 
     let frameId = 0;
@@ -214,27 +216,45 @@ export function MiniChairPresence({
       mascot.torsoGroup.rotation.x = physics.pitchX * 0.45 + Math.sin(elapsedTime * 1.45 - 0.3) * 0.012;
 
       // Coupled knee pendulum physics for folded legs dangling slightly above floor
-      const legK = 36;
-      const legD = 4.2;
-      const restLegAngle = 0.09; // slightly relaxed forward angle
-      const swayForceL = Math.sin(elapsedTime * 1.9) * 0.04;
-      const swayForceR = Math.sin(elapsedTime * 1.9 + 1.1) * 0.04;
+      const legK = 34;
+      const legD = 4.4;
+      const restLegAngle = -0.08; // relaxed slightly forward (+Z) clear of chair base
+      const swayForceL = Math.sin(elapsedTime * 1.9) * 0.035;
+      const swayForceR = Math.sin(elapsedTime * 1.9 + 1.1) * 0.035;
 
       const leftAcc =
         -legK * (physics.leftLegAngle - (restLegAngle + swayForceL)) -
-        legD * physics.leftLegVel -
-        pitchAcc * 0.38 -
-        bounceAcc * 0.22;
+        legD * physics.leftLegVel +
+        pitchAcc * 0.36 +
+        bounceAcc * 0.18;
       physics.leftLegVel += leftAcc * dt;
       physics.leftLegAngle += physics.leftLegVel * dt;
 
       const rightAcc =
         -legK * (physics.rightLegAngle - (restLegAngle + swayForceR)) -
-        legD * physics.rightLegVel -
-        pitchAcc * 0.38 -
-        bounceAcc * 0.18;
+        legD * physics.rightLegVel +
+        pitchAcc * 0.36 +
+        bounceAcc * 0.14;
       physics.rightLegVel += rightAcc * dt;
       physics.rightLegAngle += physics.rightLegVel * dt;
+
+      // Physical cushion-front collision stop so calves never clip backward into chair base
+      const maxBackAngle = 0.04;
+      const maxFwdAngle = -0.62;
+      if (physics.leftLegAngle > maxBackAngle) {
+        physics.leftLegAngle = maxBackAngle;
+        if (physics.leftLegVel > 0) physics.leftLegVel *= -0.35;
+      } else if (physics.leftLegAngle < maxFwdAngle) {
+        physics.leftLegAngle = maxFwdAngle;
+        if (physics.leftLegVel < 0) physics.leftLegVel *= -0.35;
+      }
+      if (physics.rightLegAngle > maxBackAngle) {
+        physics.rightLegAngle = maxBackAngle;
+        if (physics.rightLegVel > 0) physics.rightLegVel *= -0.35;
+      } else if (physics.rightLegAngle < maxFwdAngle) {
+        physics.rightLegAngle = maxFwdAngle;
+        if (physics.rightLegVel < 0) physics.rightLegVel *= -0.35;
+      }
 
       mascot.leftKneePivot.rotation.x = physics.leftLegAngle;
       mascot.rightKneePivot.rotation.x = physics.rightLegAngle;
@@ -246,8 +266,8 @@ export function MiniChairPresence({
       physics.bounceVel -= 0.24 * strength;
       physics.pitchVelX += 0.34 * strength;
       physics.swivelVelY += (Math.random() > 0.5 ? 1 : -1) * 0.42 * strength;
-      physics.leftLegVel += 1.4 * strength;
-      physics.rightLegVel += 1.1 * strength;
+      physics.leftLegVel -= 1.4 * strength;
+      physics.rightLegVel -= 1.1 * strength;
     };
 
     const loadMascotForTheme = () => {
