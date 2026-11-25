@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildMiniChair, buildMiniTable, createContactShadowTexture } from '../lib/chair3d';
 import { createMiruoSurfaceTexture } from '../lib/mascotTexture';
+import { buildPodcastTableGear } from '../lib/podcastGear3d';
 import { buildSeatedMiruoMascot } from '../lib/seatedMascot3d';
 
 interface MiniChairPresenceProps {
@@ -169,6 +170,10 @@ export function MiniChairPresence({
     table.root.scale.setScalar(0.42);
     table.root.position.set(0, 0, tablePosZ);
     scene.add(table.root);
+
+    // Podcast environment props on and around the table (desktop mic, dual boom mics, mixer, headphones, mug)
+    const podcastGear = buildPodcastTableGear(0.92);
+    table.root.add(podcastGear.root);
 
     const tableContactGeo = new THREE.PlaneGeometry(0.54, 0.54);
     const tableContactMat = new THREE.MeshBasicMaterial({
@@ -446,6 +451,7 @@ export function MiniChairPresence({
       controls.removeEventListener('change', handleControlChange);
       controls.dispose();
       chair.dispose();
+      podcastGear.dispose();
       table.dispose();
       duplicatedChairs.forEach((guestChair) => guestChair.dispose());
       mascot.dispose();
