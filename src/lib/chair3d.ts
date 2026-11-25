@@ -12,6 +12,7 @@ export interface ChairMaterials {
 
 export interface ChairAssembly {
   root: THREE.Group;
+  upperGroup: THREE.Group;
   materials: ChairMaterials;
   dispose: () => void;
 }
@@ -137,7 +138,8 @@ export function buildMiniChair(initialFinish: ChairFinish = 'grey'): ChairAssemb
   const wheelBandGeo = trackGeo(new THREE.CylinderGeometry(wheelRadius * 0.96, wheelRadius * 0.96, 0.09, 28));
 
   for (let i = 0; i < 5; i += 1) {
-    const angle = (i * Math.PI * 2) / 5 + Math.PI / 10;
+    // Orient one spoke straight back (-Z) so front casters frame open space for seated feet
+    const angle = (i * Math.PI * 2) / 5 - Math.PI / 2;
     const dirX = Math.cos(angle);
     const dirZ = Math.sin(angle);
 
@@ -192,11 +194,16 @@ export function buildMiniChair(initialFinish: ChairFinish = 'grey'): ChairAssemb
   lowerTubeMesh.castShadow = true;
   root.add(lowerTubeMesh);
 
+  const upperGroup = new THREE.Group();
+  upperGroup.name = 'MiniChairUpperGroup';
+  upperGroup.position.set(0, seatBottomY, 0);
+  root.add(upperGroup);
+
   const upperPistonGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.048, stemHeight * 0.45, 24));
   const upperPistonMesh = new THREE.Mesh(upperPistonGeo, metalMaterial);
-  upperPistonMesh.position.y = seatBottomY - stemHeight * 0.14;
+  upperPistonMesh.position.y = -stemHeight * 0.14;
   upperPistonMesh.castShadow = true;
-  root.add(upperPistonMesh);
+  upperGroup.add(upperPistonMesh);
 
   const ringGeo = trackGeo(new THREE.TorusGeometry(0.064, 0.011, 10, 28));
   for (let r = 0; r < 3; r += 1) {
@@ -223,31 +230,31 @@ export function buildMiniChair(initialFinish: ChairFinish = 'grey'): ChairAssemb
   const seatMesh = new THREE.Mesh(seatGeo, cushionMaterial);
   seatMesh.rotation.x = Math.PI / 2;
   const seatThickness = 0.23;
-  const seatCenterY = seatBottomY + seatThickness * 0.5 - 0.01;
-  seatMesh.position.set(0, seatCenterY, 0.04);
+  const localSeatCenterY = seatThickness * 0.5 - 0.01;
+  seatMesh.position.set(0, localSeatCenterY, 0.04);
   seatMesh.castShadow = true;
   seatMesh.receiveShadow = true;
-  root.add(seatMesh);
+  upperGroup.add(seatMesh);
 
   // Under-seat mounting plate
   const plateGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.11, 0.032, 24));
   const plateMesh = new THREE.Mesh(plateGeo, baseMaterial);
-  plateMesh.position.set(0, seatBottomY + 0.008, 0);
-  root.add(plateMesh);
+  plateMesh.position.set(0, 0.008, 0);
+  upperGroup.add(plateMesh);
 
   // 5. Rear spine hinge bracket connecting seat to mini backrest
   const hingeBracketGeo = trackGeo(new THREE.BoxGeometry(0.17, 0.06, 0.14));
   const hingeBracketMesh = new THREE.Mesh(hingeBracketGeo, baseMaterial);
-  hingeBracketMesh.position.set(0, seatCenterY + 0.035, -0.34);
+  hingeBracketMesh.position.set(0, localSeatCenterY + 0.035, -0.34);
   hingeBracketMesh.rotation.x = 0.16;
   hingeBracketMesh.castShadow = true;
-  root.add(hingeBracketMesh);
+  upperGroup.add(hingeBracketMesh);
 
   const hingePinGeo = trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.2, 18));
   const hingePinMesh = new THREE.Mesh(hingePinGeo, metalMaterial);
   hingePinMesh.rotation.z = Math.PI / 2;
-  hingePinMesh.position.set(0, seatCenterY + 0.052, -0.35);
-  root.add(hingePinMesh);
+  hingePinMesh.position.set(0, localSeatCenterY + 0.052, -0.35);
+  upperGroup.add(hingePinMesh);
 
   // 6. Compact mini rounded-rectangle backrest cushion
   const backShape = createRoundedRectShape(0.64, 0.48, 0.14);
@@ -264,14 +271,15 @@ export function buildMiniChair(initialFinish: ChairFinish = 'grey'): ChairAssemb
   );
   backGeo.center();
   const backMesh = new THREE.Mesh(backGeo, cushionMaterial);
-  backMesh.position.set(0, seatCenterY + 0.4, -0.365);
+  backMesh.position.set(0, localSeatCenterY + 0.4, -0.365);
   backMesh.rotation.x = -0.14;
   backMesh.castShadow = true;
   backMesh.receiveShadow = true;
-  root.add(backMesh);
+  upperGroup.add(backMesh);
 
   return {
     root,
+    upperGroup,
     materials: {
       cushion: cushionMaterial,
       base: baseMaterial,
