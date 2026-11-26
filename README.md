@@ -2,7 +2,7 @@
   <img src="public/favicon.svg" width="64" height="64" alt="MIRUO" />
 </p>
 
-<h1 align="center">MIRUO</h1>
+<h1 align="center"><a href="https://miruo-ai.vercel.app/">MIRUO</a></h1>
 
 <p align="center">
   <em>"Memory is not context."</em>
