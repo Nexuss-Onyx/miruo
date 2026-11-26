@@ -19,6 +19,7 @@ import type {
   TranscriptPassage,
 } from '../listen/contracts';
 import type { StoredContextualChunkRecord } from '../listen/sessionStore';
+import { ListenLiveCaption } from './ListenLiveCaption';
 import { ListenSessionsPanel } from './ListenSessionsPanel';
 import { ListenSessionWorkspace } from './ListenSessionWorkspace';
 import { MicVoiceIcon } from './MicVoiceIcon';
@@ -284,6 +285,14 @@ export function ListenPage({
           {/* Studio Transport Stage beneath the 3D Podcast Table */}
           <div className="pointer-events-none fixed inset-x-0 top-[54%] z-20 flex flex-col items-center px-4">
             <div className="relative flex h-[152px] w-full max-w-[460px] flex-col items-center">
+              {/* Sleek One-Line Live Transcription above the three transport buttons */}
+              <ListenLiveCaption
+                isActive={isListenRecordingActive}
+                isPaused={isListenPaused}
+                passages={liveTranscriptPassages}
+                interimText={interimTranscriptText}
+              />
+
               {/* Machined Category Badges (transition down + fade out when Play starts recording) */}
               <div
                 role="group"
