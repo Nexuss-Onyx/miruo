@@ -21,7 +21,6 @@ import {
   LISTEN_STATUS_FILTER_KEYS,
   LISTEN_STATUS_FILTER_LABELS,
   matchesListenStatusSelections,
-  summarizeListenStatusCounts,
   toggleListenStatusSelection,
   type ListenStatusFilterKey,
 } from '../listen/statusFilter';
@@ -149,16 +148,12 @@ export function ListenSessionsPanel({
 
   const handleToggleStatus = (target: ListenStatusFilterKey) => {
     setSelectedStatuses((prev) => toggleListenStatusSelection(prev, target));
+    setStatusMenuOpen(false);
   };
 
   const sessionsMatchingType = useMemo(
     () => sessions.filter((s) => typeFilter === 'all' || s.type === typeFilter),
     [sessions, typeFilter],
-  );
-
-  const statusCounts = useMemo(
-    () => summarizeListenStatusCounts(sessionsMatchingType),
-    [sessionsMatchingType],
   );
 
   /* Filtered & deep-searched sessions */
@@ -306,11 +301,10 @@ export function ListenSessionsPanel({
                       duration: prefersReducedMotion ? 0.12 : 0.2,
                       ease: [0.16, 1, 0.3, 1],
                     }}
-                    className="absolute right-0 top-full z-30 mt-1.5 w-[200px] origin-top-right overflow-hidden rounded-2xl border border-zinc-950/[0.09] bg-[#f6f7f9] p-1.5 shadow-[0_20px_48px_-12px_rgba(9,9,11,0.22),0_4px_14px_-4px_rgba(9,9,11,0.08)] dark:border-white/[0.12] dark:bg-[#141418] dark:shadow-[0_24px_56px_-14px_rgba(0,0,0,0.88)]"
+                    className="absolute right-0 top-full z-30 mt-1.5 w-[176px] origin-top-right overflow-hidden rounded-2xl border border-zinc-950/[0.09] bg-[#f6f7f9] p-1.5 shadow-[0_20px_48px_-12px_rgba(9,9,11,0.22),0_4px_14px_-4px_rgba(9,9,11,0.08)] dark:border-white/[0.12] dark:bg-[#141418] dark:shadow-[0_24px_56px_-14px_rgba(0,0,0,0.88)]"
                   >
                     {LISTEN_STATUS_FILTER_KEYS.map((key, idx) => {
                       const isSelected = selectedStatuses.includes(key);
-                      const count = statusCounts[key];
                       return (
                         <motion.button
                           key={key}
@@ -362,24 +356,19 @@ export function ListenSessionsPanel({
                             <span className="font-medium">{LISTEN_STATUS_FILTER_LABELS[key]}</span>
                           </span>
 
-                          <span className="flex shrink-0 items-center gap-2">
-                            <span className="font-mono-code text-[10.5px] tabular-nums text-zinc-400 dark:text-zinc-500">
-                              {count}
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              className="inline-flex h-4 w-3.5 items-center justify-end"
-                            >
-                              <Check
-                                size={13}
-                                strokeWidth={2.5}
-                                className={`transition-[opacity,transform] duration-150 ${
-                                  isSelected
-                                    ? 'scale-100 text-zinc-950 opacity-100 dark:text-white'
-                                    : 'scale-75 opacity-0'
-                                }`}
-                              />
-                            </span>
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex h-4 w-4 shrink-0 items-center justify-end"
+                          >
+                            <Check
+                              size={13}
+                              strokeWidth={2.5}
+                              className={`transition-[opacity,transform] duration-150 ${
+                                isSelected
+                                  ? 'scale-100 text-zinc-950 opacity-100 dark:text-white'
+                                  : 'scale-75 opacity-0'
+                              }`}
+                            />
                           </span>
                         </motion.button>
                       );
@@ -406,13 +395,13 @@ export function ListenSessionsPanel({
                         <div className="my-1 h-px bg-zinc-950/[0.07] dark:bg-white/[0.08]" />
                         <button
                           type="button"
-                          onClick={() => setSelectedStatuses([])}
-                          className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-950/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
+                          onClick={() => {
+                            setSelectedStatuses([]);
+                            setStatusMenuOpen(false);
+                          }}
+                          className="flex w-full cursor-pointer items-center rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-950/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
                         >
                           <span>Show all</span>
-                          <span className="font-mono-code text-[10.5px] tabular-nums opacity-75">
-                            {statusCounts.total}
-                          </span>
                         </button>
                       </motion.div>
                     )}
