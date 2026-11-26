@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
   Check,
+  ChevronDown,
   GraduationCap,
   Layers,
   Loader2,
@@ -14,15 +15,22 @@ import {
 import { formatTimestampMmSs } from '../listen/chunker';
 import type { ListenSession, ListenSessionType, TranscriptPassage } from '../listen/contracts';
 import { searchListenMemory } from '../listen/search';
+import {
+  formatListenStatusTriggerLabel,
+  LISTEN_STATUS_FILTER_KEYS,
+  LISTEN_STATUS_FILTER_LABELS,
+  matchesListenStatusSelections,
+  summarizeListenStatusCounts,
+  toggleListenStatusSelection,
+  type ListenStatusFilterKey,
+} from '../listen/statusFilter';
 import type { StoredContextualChunkRecord } from '../listen/sessionStore';
 import {
   buildSessionSlug,
   LISTEN_STATUS_LABELS,
   LISTEN_TYPE_LABELS,
   ListenStatusIcon,
-  matchesListenStatusFilter,
   PartialProgressGlyph,
-  type ListenStatusFilter,
 } from './ListenStatusIcon';
 
 /* ------------------------------------------------------------------ */
@@ -89,10 +97,12 @@ export function ListenSessionsPanel({
   onSelectSession,
 }: ListenSessionsPanelProps) {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
-  const [statusFilter, setStatusFilter] = useState<ListenStatusFilter>('all');
+  const [selectedStatuses, setSelectedStatuses] = useState<ListenStatusFilterKey[]>([]);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
+  const statusMenuRef = useRef<HTMLDivElement>(null);
 
   /* Focus search input smoothly when expanded */
   useEffect(() => {
@@ -103,13 +113,27 @@ export function ListenSessionsPanel({
     return () => window.clearTimeout(timer);
   }, [searchOpen]);
 
-  /* Close search bar first, otherwise close panel on Escape */
+  /* Close status dropdown when clicking outside it */
+  useEffect(() => {
+    if (!statusMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (statusMenuRef.current && !statusMenuRef.current.contains(e.target as Node)) {
+        setStatusMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [statusMenuOpen]);
+
+  /* Close dropdown first, then search bar, otherwise close panel on Escape */
   useEffect(() => {
     if (!isOpen) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        if (searchOpen) {
+        if (statusMenuOpen) {
+          setStatusMenuOpen(false);
+        } else if (searchOpen) {
           setSearchOpen(false);
           setSearchQuery('');
         } else {
@@ -119,20 +143,26 @@ export function ListenSessionsPanel({
     };
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [isOpen, searchOpen, onClose]);
+  }, [isOpen, searchOpen, statusMenuOpen, onClose]);
 
-  const toggleStatusFilter = (target: Exclude<ListenStatusFilter, 'all'>) => {
-    setStatusFilter((prev) => (prev === target ? 'all' : target));
+  const handleToggleStatus = (target: ListenStatusFilterKey) => {
+    setSelectedStatuses((prev) => toggleListenStatusSelection(prev, target));
   };
+
+  const sessionsMatchingType = useMemo(
+    () => sessions.filter((s) => typeFilter === 'all' || s.type === typeFilter),
+    [sessions, typeFilter],
+  );
+
+  const statusCounts = useMemo(
+    () => summarizeListenStatusCounts(sessionsMatchingType),
+    [sessionsMatchingType],
+  );
 
   /* Filtered & deep-searched sessions */
   const filteredResults = useMemo(() => {
-    const baseSessions = [...sessions]
-      .filter(
-        (s) =>
-          (typeFilter === 'all' || s.type === typeFilter) &&
-          matchesListenStatusFilter(s.status, statusFilter),
-      )
+    const baseSessions = [...sessionsMatchingType]
+      .filter((s) => matchesListenStatusSelections(s.status, selectedStatuses))
       .sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
 
     const trimmedQuery = searchQuery.trim();
@@ -170,10 +200,10 @@ export function ListenSessionsPanel({
           topTimestampMs: topCitation?.startMs,
         };
       });
-  }, [chunksBySession, passagesBySession, searchQuery, sessions, statusFilter, typeFilter]);
+  }, [chunksBySession, passagesBySession, searchQuery, selectedStatuses, sessionsMatchingType]);
 
   const hasActiveProcessing = useMemo(
-    () => sessions.some((s) => matchesListenStatusFilter(s.status, 'processing')),
+    () => sessions.some((s) => matchesListenStatusSelections(s.status, ['processing'])),
     [sessions],
   );
 
@@ -188,11 +218,11 @@ export function ListenSessionsPanel({
       <div
         role="dialog"
         aria-label="Listen sessions"
-        className="liquid-glass-panel fixed right-4 top-15 z-50 flex w-[min(356px,calc(100vw-2rem))] origin-top-right flex-col overflow-hidden rounded-[22px]"
+        className="liquid-glass-panel fixed right-4 top-15 z-50 flex w-[min(356px,calc(100vw-2rem))] origin-top-right flex-col rounded-[22px]"
         style={{ maxHeight: 'calc(100dvh - 5.25rem)' }}
       >
         {/* ---- Top Icon Control Strip ---- */}
-        <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-3">
+        <div className="relative z-20 flex items-center justify-between gap-2 px-3 pb-2.5 pt-3">
           {/* Left: Icon-only Type Filters */}
           <div className="flex items-center gap-0.5" role="group" aria-label="Session types">
             {TYPE_FILTERS.map(({ key, icon: Icon, label }) => {
@@ -217,57 +247,126 @@ export function ListenSessionsPanel({
             })}
           </div>
 
-          {/* Right: Status Filter Icons (Ready / Partial / Processing) + Minimal Search */}
+          {/* Right: Unified Status Chevron Dropdown (Ready / Processing / Partial) + Minimal Search */}
           <div className="flex items-center gap-0.5">
-            <div className="flex items-center gap-0.5" role="group" aria-label="Session status">
+            <div ref={statusMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => toggleStatusFilter('ready')}
-                title="Ready"
-                aria-label="Filter ready sessions"
-                aria-pressed={statusFilter === 'ready'}
-                className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-all duration-150 ${
-                  statusFilter === 'ready'
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/20 dark:text-emerald-300'
-                    : 'text-zinc-500 hover:bg-zinc-950/[0.04] hover:text-emerald-600 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-emerald-400'
+                onClick={() => setStatusMenuOpen((v) => !v)}
+                aria-label="Filter by session status"
+                aria-haspopup="menu"
+                aria-expanded={statusMenuOpen}
+                title="Filter status (Ready, Processing, Partial)"
+                className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium whitespace-nowrap transition-all duration-150 ${
+                  selectedStatuses.length > 0 || statusMenuOpen
+                    ? 'bg-zinc-950/[0.09] text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] dark:bg-white/[0.15] dark:text-white dark:shadow-none'
+                    : 'text-zinc-600 hover:bg-zinc-950/[0.04] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-white'
                 }`}
               >
-                <Check size={13} strokeWidth={2.4} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => toggleStatusFilter('partial')}
-                title="Partial"
-                aria-label="Filter partial sessions"
-                aria-pressed={statusFilter === 'partial'}
-                className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-all duration-150 ${
-                  statusFilter === 'partial'
-                    ? 'bg-amber-500/15 text-amber-700 dark:bg-amber-400/20 dark:text-amber-300'
-                    : 'text-zinc-500 hover:bg-zinc-950/[0.04] hover:text-amber-600 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-amber-400'
-                }`}
-              >
-                <PartialProgressGlyph className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => toggleStatusFilter('processing')}
-                title="Processing"
-                aria-label="Filter processing sessions"
-                aria-pressed={statusFilter === 'processing'}
-                className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-all duration-150 ${
-                  statusFilter === 'processing'
-                    ? 'bg-zinc-950/[0.1] text-zinc-950 dark:bg-white/[0.16] dark:text-white'
-                    : 'text-zinc-500 hover:bg-zinc-950/[0.04] hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200'
-                }`}
-              >
-                <Loader2
-                  size={13}
-                  strokeWidth={2.2}
-                  className={hasActiveProcessing || statusFilter === 'processing' ? 'animate-spin' : ''}
+                {selectedStatuses.length === 1 && selectedStatuses[0] === 'ready' && (
+                  <Check size={12} strokeWidth={2.4} className="text-emerald-600 dark:text-emerald-400" />
+                )}
+                {selectedStatuses.length === 1 && selectedStatuses[0] === 'processing' && (
+                  <Loader2
+                    size={12}
+                    strokeWidth={2.2}
+                    className={hasActiveProcessing ? 'animate-spin' : ''}
+                  />
+                )}
+                {selectedStatuses.length === 1 && selectedStatuses[0] === 'partial' && (
+                  <PartialProgressGlyph className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                )}
+                <span>{formatListenStatusTriggerLabel(selectedStatuses)}</span>
+                <ChevronDown
+                  size={12}
+                  strokeWidth={2}
+                  className={`opacity-70 transition-transform duration-200 ${
+                    statusMenuOpen ? 'rotate-180' : ''
+                  }`}
                 />
               </button>
+
+              {statusMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Session status options"
+                  className="liquid-glass-panel absolute right-0 top-full z-30 mt-1.5 w-[204px] origin-top-right rounded-2xl bg-none bg-white/95 p-1.5 dark:bg-zinc-900/95"
+                >
+                  {LISTEN_STATUS_FILTER_KEYS.map((key) => {
+                    const isSelected = selectedStatuses.includes(key);
+                    const count = statusCounts[key];
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={isSelected}
+                        onClick={() => handleToggleStatus(key)}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                          isSelected
+                            ? 'bg-zinc-950/[0.07] text-zinc-950 dark:bg-white/[0.12] dark:text-white'
+                            : 'text-zinc-700 hover:bg-zinc-950/[0.04] hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/[0.07] dark:hover:text-white'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                            {key === 'ready' ? (
+                              <Check
+                                size={13}
+                                strokeWidth={2.4}
+                                className="text-emerald-600 dark:text-emerald-400"
+                              />
+                            ) : key === 'processing' ? (
+                              <Loader2
+                                size={13}
+                                strokeWidth={2.2}
+                                className={`${
+                                  hasActiveProcessing ? 'animate-spin ' : ''
+                                }text-zinc-600 dark:text-zinc-300`}
+                              />
+                            ) : (
+                              <PartialProgressGlyph className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                            )}
+                          </span>
+                          <span className="font-medium">{LISTEN_STATUS_FILTER_LABELS[key]}</span>
+                        </span>
+
+                        <span className="flex shrink-0 items-center gap-2">
+                          <span className="font-mono-code text-[10.5px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                            {count}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex h-4 w-4 items-center justify-center rounded-[5px] border transition-colors ${
+                              isSelected
+                                ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                                : 'border-zinc-950/20 bg-transparent text-transparent dark:border-white/20'
+                            }`}
+                          >
+                            <Check size={10} strokeWidth={2.8} />
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {selectedStatuses.length > 0 && (
+                    <>
+                      <div className="my-1 h-px bg-zinc-950/[0.06] dark:bg-white/[0.08]" />
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStatuses([])}
+                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-950/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-white"
+                      >
+                        <span>Show all</span>
+                        <span className="font-mono-code text-[10.5px] tabular-nums opacity-75">
+                          {statusCounts.total}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <span
