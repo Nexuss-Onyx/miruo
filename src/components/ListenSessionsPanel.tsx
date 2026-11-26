@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Briefcase,
   Check,
@@ -103,6 +104,7 @@ export function ListenSessionsPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const statusMenuRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = useReducedMotion();
 
   /* Focus search input smoothly when expanded */
   useEffect(() => {
@@ -280,87 +282,143 @@ export function ListenSessionsPanel({
                 />
               </button>
 
-              {statusMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="Session status options"
-                  className="liquid-glass-panel absolute right-0 top-full z-30 mt-1.5 w-[204px] origin-top-right rounded-2xl bg-none bg-white/95 p-1.5 dark:bg-zinc-900/95"
-                >
-                  {LISTEN_STATUS_FILTER_KEYS.map((key) => {
-                    const isSelected = selectedStatuses.includes(key);
-                    const count = statusCounts[key];
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={isSelected}
-                        onClick={() => handleToggleStatus(key)}
-                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
-                          isSelected
-                            ? 'bg-zinc-950/[0.07] text-zinc-950 dark:bg-white/[0.12] dark:text-white'
-                            : 'text-zinc-700 hover:bg-zinc-950/[0.04] hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/[0.07] dark:hover:text-white'
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-                            {key === 'ready' ? (
+              <AnimatePresence>
+                {statusMenuOpen && (
+                  <motion.div
+                    role="menu"
+                    aria-label="Session status options"
+                    initial={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: -6, scale: 0.97 }
+                    }
+                    animate={
+                      prefersReducedMotion
+                        ? { opacity: 1 }
+                        : { opacity: 1, y: 0, scale: 1 }
+                    }
+                    exit={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: -4, scale: 0.97 }
+                    }
+                    transition={{
+                      duration: prefersReducedMotion ? 0.12 : 0.2,
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="absolute right-0 top-full z-30 mt-1.5 w-[200px] origin-top-right overflow-hidden rounded-2xl border border-zinc-950/[0.09] bg-[#f6f7f9] p-1.5 shadow-[0_20px_48px_-12px_rgba(9,9,11,0.22),0_4px_14px_-4px_rgba(9,9,11,0.08)] dark:border-white/[0.12] dark:bg-[#141418] dark:shadow-[0_24px_56px_-14px_rgba(0,0,0,0.88)]"
+                  >
+                    {LISTEN_STATUS_FILTER_KEYS.map((key, idx) => {
+                      const isSelected = selectedStatuses.includes(key);
+                      const count = statusCounts[key];
+                      return (
+                        <motion.button
+                          key={key}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={isSelected}
+                          onClick={() => handleToggleStatus(key)}
+                          initial={
+                            prefersReducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: -5 }
+                          }
+                          animate={
+                            prefersReducedMotion
+                              ? { opacity: 1 }
+                              : { opacity: 1, y: 0 }
+                          }
+                          transition={{
+                            duration: prefersReducedMotion ? 0.1 : 0.2,
+                            delay: prefersReducedMotion ? 0 : idx * 0.045,
+                            ease: [0.16, 1, 0.3, 1],
+                          }}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                            isSelected
+                              ? 'bg-zinc-950/[0.06] text-zinc-950 dark:bg-white/[0.1] dark:text-white'
+                              : 'text-zinc-700 hover:bg-zinc-950/[0.04] hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-white'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                              {key === 'ready' ? (
+                                <Check
+                                  size={13}
+                                  strokeWidth={2.4}
+                                  className="text-emerald-600 dark:text-emerald-400"
+                                />
+                              ) : key === 'processing' ? (
+                                <Loader2
+                                  size={13}
+                                  strokeWidth={2.2}
+                                  className={`${
+                                    hasActiveProcessing ? 'animate-spin ' : ''
+                                  }text-zinc-600 dark:text-zinc-300`}
+                                />
+                              ) : (
+                                <PartialProgressGlyph className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                              )}
+                            </span>
+                            <span className="font-medium">{LISTEN_STATUS_FILTER_LABELS[key]}</span>
+                          </span>
+
+                          <span className="flex shrink-0 items-center gap-2">
+                            <span className="font-mono-code text-[10.5px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                              {count}
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex h-4 w-3.5 items-center justify-end"
+                            >
                               <Check
                                 size={13}
-                                strokeWidth={2.4}
-                                className="text-emerald-600 dark:text-emerald-400"
+                                strokeWidth={2.5}
+                                className={`transition-[opacity,transform] duration-150 ${
+                                  isSelected
+                                    ? 'scale-100 text-zinc-950 opacity-100 dark:text-white'
+                                    : 'scale-75 opacity-0'
+                                }`}
                               />
-                            ) : key === 'processing' ? (
-                              <Loader2
-                                size={13}
-                                strokeWidth={2.2}
-                                className={`${
-                                  hasActiveProcessing ? 'animate-spin ' : ''
-                                }text-zinc-600 dark:text-zinc-300`}
-                              />
-                            ) : (
-                              <PartialProgressGlyph className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                            )}
+                            </span>
                           </span>
-                          <span className="font-medium">{LISTEN_STATUS_FILTER_LABELS[key]}</span>
-                        </span>
+                        </motion.button>
+                      );
+                    })}
 
-                        <span className="flex shrink-0 items-center gap-2">
-                          <span className="font-mono-code text-[10.5px] tabular-nums text-zinc-400 dark:text-zinc-500">
-                            {count}
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            className={`inline-flex h-4 w-4 items-center justify-center rounded-[5px] border transition-colors ${
-                              isSelected
-                                ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                                : 'border-zinc-950/20 bg-transparent text-transparent dark:border-white/20'
-                            }`}
-                          >
-                            <Check size={10} strokeWidth={2.8} />
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-
-                  {selectedStatuses.length > 0 && (
-                    <>
-                      <div className="my-1 h-px bg-zinc-950/[0.06] dark:bg-white/[0.08]" />
-                      <button
-                        type="button"
-                        onClick={() => setSelectedStatuses([])}
-                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-950/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-white"
+                    {selectedStatuses.length > 0 && (
+                      <motion.div
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: -4 }
+                        }
+                        animate={
+                          prefersReducedMotion
+                            ? { opacity: 1 }
+                            : { opacity: 1, y: 0 }
+                        }
+                        transition={{
+                          duration: prefersReducedMotion ? 0.1 : 0.18,
+                          delay: prefersReducedMotion ? 0 : 0.12,
+                          ease: [0.16, 1, 0.3, 1],
+                        }}
                       >
-                        <span>Show all</span>
-                        <span className="font-mono-code text-[10.5px] tabular-nums opacity-75">
-                          {statusCounts.total}
-                        </span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+                        <div className="my-1 h-px bg-zinc-950/[0.07] dark:bg-white/[0.08]" />
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStatuses([])}
+                          className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-950/[0.04] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
+                        >
+                          <span>Show all</span>
+                          <span className="font-mono-code text-[10.5px] tabular-nums opacity-75">
+                            {statusCounts.total}
+                          </span>
+                        </button>
+                      </motion.div>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             <span
