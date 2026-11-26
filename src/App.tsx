@@ -1,33 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
-  Box,
   Check,
   Contrast,
   Copy,
   Ear,
-  Pause,
   RotateCcw,
   Search,
   X,
 } from 'lucide-react';
 import { MiruoMark, MiruoPresence } from './components/MiruoMascot';
-import { MiniChairPresence } from './components/MiniChairPresence';
-import { PlayVoiceIcon } from './components/PlayVoiceIcon';
-import { MicVoiceIcon } from './components/MicVoiceIcon';
-import { ListenSessionsPanel } from './components/ListenSessionsPanel';
+import { ListenPage, type ListenPageTarget } from './components/ListenPage';
 import { MessageContent } from './components/MessageContent';
 import { StreamComposer } from './components/StreamComposer';
 import { LiveVoiceStage } from './components/LiveVoiceStage';
 import { ConnectorsModal } from './components/ConnectorsModal';
-import { ListenActivationModal } from './components/ListenActivationModal';
 import { ListenRecordingBanner } from './components/ListenRecordingBanner';
 import { ListenSessionCard } from './components/ListenSessionCard';
-import { ListenLibraryDrawer } from './components/ListenLibraryDrawer';
-import { ListenSessionModal } from './components/ListenSessionModal';
 import { useLiveStream } from './hooks/useLiveStream';
 import { useListenManager } from './hooks/useListenManager';
-import type { ListenSession, ListenSessionType } from './listen/contracts';
+import type { ListenSession } from './listen/contracts';
 import type { ListenSourceCitation } from './listen/search';
 import {
   getOrCreateMiruoUserId,
@@ -80,17 +72,9 @@ export default function App() {
   const [liveSurface, setLiveSurface] = useState<'voice' | 'keyboard'>('voice');
   const [lastLiveAssistantText, setLastLiveAssistantText] = useState('');
   const [isConnectorsOpen, setIsConnectorsOpen] = useState(false);
-  const [show3DChair, setShow3DChair] = useState(false);
-  const [selectedListenType, setSelectedListenType] = useState<ListenSessionType>('other');
-  const [isListenActivationOpen, setIsListenActivationOpen] = useState(false);
-  const [isStartingListen, setIsStartingListen] = useState(false);
-  const [isListenLibraryOpen, setIsListenLibraryOpen] = useState(false);
-  const [isSessionsPanelOpen, setIsSessionsPanelOpen] = useState(false);
-  const [listenInspectorTarget, setListenInspectorTarget] = useState<{
-    sessionId: string;
-    chunkId?: string | null;
-    timestampMs?: number | null;
-  } | null>(null);
+  const [isListenPageOpen, setIsListenPageOpen] = useState(false);
+  const [listenPageTarget, setListenPageTarget] = useState<ListenPageTarget | null>(null);
+  const [listenAutoOpenSetup, setListenAutoOpenSetup] = useState(false);
   const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null);
   const [miruoUserId] = useState<string>(() => getOrCreateMiruoUserId());
   const [enabledConnectors, setEnabledConnectors] = useState<string[]>(() =>
@@ -876,22 +860,32 @@ export default function App() {
     setIsHomeView(true);
   }, [endLiveSession, flushPendingLiveSync]);
 
-  const handleOpenInspector = useCallback(
-    (sessionId: string, chunkId?: string | null, timestampMs?: number | null) => {
-      setListenInspectorTarget({ sessionId, chunkId, timestampMs });
+  const handleOpenListenPage = useCallback(
+    (opts?: { target?: ListenPageTarget | null; startSetup?: boolean }) => {
+      setListenPageTarget(opts?.target ?? null);
+      setListenAutoOpenSetup(Boolean(opts?.startSetup));
+      setIsListenPageOpen(true);
     },
     [],
   );
 
+  const handleCloseListenPage = useCallback(() => {
+    setIsListenPageOpen(false);
+    setListenPageTarget(null);
+    setListenAutoOpenSetup(false);
+  }, []);
+
   const handleOpenListenCitation = useCallback(
     (citation: ListenSourceCitation) => {
-      setListenInspectorTarget({
-        sessionId: citation.sessionId,
-        chunkId: citation.chunkId,
-        timestampMs: citation.startMs,
+      handleOpenListenPage({
+        target: {
+          sessionId: citation.sessionId,
+          chunkId: citation.chunkId,
+          timestampMs: citation.startMs,
+        },
       });
     },
-    [],
+    [handleOpenListenPage],
   );
 
   const handlePinListenSessionToDiscuss = useCallback(
@@ -905,7 +899,7 @@ export default function App() {
     async (sessionId: string) => {
       const removed = await listenManager.deleteSession(sessionId);
       if (removed) {
-        setListenInspectorTarget((prev) => (prev?.sessionId === sessionId ? null : prev));
+        setListenPageTarget((prev) => (prev?.sessionId === sessionId ? null : prev));
         setMessages((prev) => prev.filter((m) => m.listenSessionId !== sessionId));
       }
       return removed;
@@ -913,183 +907,47 @@ export default function App() {
     [listenManager],
   );
 
-  useEffect(() => {
-    if (!show3DChair) return;
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShow3DChair(false);
-      }
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [show3DChair]);
-
-  const isListenActivelyRecording =
-    isListenRecordingActive && listenManager.recorderState === 'recording';
-  const isListenPaused =
-    isListenRecordingActive && listenManager.recorderState === 'paused';
-
-  const handleListenPrimaryAction = () => {
-    if (isListenActivelyRecording) {
-      void listenManager.pauseListenSession();
-      return;
-    }
-    if (isListenPaused) {
-      void listenManager.resumeListenSession();
-      return;
-    }
-    if (!isListenRecordingActive) {
-      setIsListenActivationOpen(true);
-    }
-  };
-
-  const LISTEN_BADGE_OPTIONS: ReadonlyArray<{
-    value: Exclude<ListenSessionType, 'other'>;
-    label: string;
-  }> = [
-    { value: 'meeting', label: 'Meeting' },
-    { value: 'lecture', label: 'Lecture' },
-    { value: 'conversation', label: 'Conversation' },
-  ];
-
-  const handleToggleListenBadge = (value: Exclude<ListenSessionType, 'other'>) => {
-    setSelectedListenType((prev) => (prev === value ? 'other' : value));
-  };
-
   return (
     <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
-      {show3DChair ? (
-        <div className="relative flex h-full w-full flex-1 items-center justify-center overflow-hidden">
-          <MiniChairPresence fullScreen />
-
-          {/* Voice record icon + X close — top-right group */}
-          <div className="absolute right-4 top-4 z-30 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setIsSessionsPanelOpen((v) => !v)}
-              aria-label={isSessionsPanelOpen ? 'Close sessions' : 'Open sessions'}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-full backdrop-blur-sm transition-all ${
-                isSessionsPanelOpen
-                  ? 'bg-zinc-950/[0.08] text-zinc-700 dark:bg-white/[0.12] dark:text-zinc-200'
-                  : isListenActivelyRecording
-                    ? 'animate-pulse text-red-500 dark:text-red-400'
-                    : 'text-zinc-400 hover:bg-zinc-950/[0.08] hover:text-zinc-600 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
-              }`}
-            >
-              <MicVoiceIcon className="h-[18px] w-[18px]" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShow3DChair(false)}
-              aria-label="Close 3D view"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 backdrop-blur-sm transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white"
-            >
-              <X size={18} strokeWidth={2} />
-            </button>
-          </div>
-
-          {/* Liquid-glass sessions panel — drops from MicVoice icon */}
-          <ListenSessionsPanel
-            isOpen={isSessionsPanelOpen}
-            sessions={listenManager.sessions}
-            onClose={() => setIsSessionsPanelOpen(false)}
-            onSelectSession={(sid) => {
-              setIsSessionsPanelOpen(false);
-              listenManager.setPinnedSessionId(sid);
-              setShow3DChair(false);
-              setIsHomeView(false);
-              handleOpenInspector(sid);
-            }}
-          />
-
-          {/* Prominent Play + small Voice Listen control & machined category pills below the 3D scene */}
-          <div className="pointer-events-none fixed inset-x-0 top-[55%] z-20 flex flex-col items-center gap-6 px-4">
-            <button
-              type="button"
-              onClick={handleListenPrimaryAction}
-              disabled={listenManager.recorderState === 'stopping'}
-              aria-label={
-                isListenActivelyRecording
-                  ? 'Pause Listen recording'
-                  : isListenPaused
-                    ? 'Resume Listen recording'
-                    : 'Start Listen recording'
-              }
-              title={
-                isListenActivelyRecording
-                  ? 'Pause recording'
-                  : isListenPaused
-                    ? 'Resume recording'
-                    : 'Start recording'
-              }
-              className={`chrome-button-primary pointer-events-auto relative inline-flex h-[72px] w-[72px] cursor-pointer items-center justify-center rounded-full shadow-[0_14px_34px_-12px_rgba(9,9,11,0.45)] transition-transform duration-200 hover:scale-[1.04] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50 dark:shadow-[0_18px_40px_-14px_rgba(0,0,0,0.9)] ${
-                isListenActivelyRecording
-                  ? 'ring-2 ring-zinc-950/25 ring-offset-4 ring-offset-[#dfe2e6] dark:ring-white/30 dark:ring-offset-[#060607]'
-                  : ''
-              }`}
-            >
-              {isListenActivelyRecording && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-zinc-950/15 dark:bg-white/15"
-                />
-              )}
-              {isListenActivelyRecording ? (
-                <Pause className="relative h-7 w-7 fill-current" strokeWidth={1.8} />
-              ) : (
-                <PlayVoiceIcon className="relative h-9 w-9 translate-x-[1px]" />
-              )}
-            </button>
-
-            <div
-              role="group"
-              aria-label="Session category"
-              className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 sm:gap-3"
-            >
-              {LISTEN_BADGE_OPTIONS.map((option) => {
-                const isSelected = selectedListenType === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    disabled={isListenRecordingActive}
-                    aria-pressed={isSelected}
-                    data-selected={isSelected}
-                    onClick={() => handleToggleListenBadge(option.value)}
-                    className="chrome-pill inline-flex h-9 cursor-pointer items-center justify-center rounded-full px-4 text-[12.5px] font-medium tracking-[-0.01em] whitespace-nowrap transition-[transform,color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-[0.5px] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-60 sm:h-[38px] sm:px-[18px]"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`inline-flex items-center overflow-hidden transition-[width,margin,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-                        isSelected ? 'mr-1.5 w-3.5 opacity-100' : 'mr-0 w-0 opacity-0'
-                      }`}
-                    >
-                      <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
-                    </span>
-                    <span>{option.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {isListenRecordingActive && listenManager.activeSession && (
-              <div className="pointer-events-auto w-full max-w-[740px]">
-                <ListenRecordingBanner
-                  session={listenManager.activeSession}
-                  recorderState={listenManager.recorderState}
-                  activeDurationMs={listenManager.activeDurationMs}
-                  audioLevel={listenManager.audioLevel}
-                  segmentCount={listenManager.segmentCount}
-                  passages={listenManager.liveTranscriptPassages}
-                  interimText={listenManager.interimTranscriptText}
-                  onPause={() => void listenManager.pauseListenSession()}
-                  onResume={() => void listenManager.resumeListenSession()}
-                  onStop={() => void listenManager.stopListenSession()}
-                />
-              </div>
-            )}
-          </div>
-        </div>
+      {isListenPageOpen ? (
+        <ListenPage
+          sessions={listenManager.sessions}
+          sessionMap={listenManager.sessionMap}
+          chunksBySession={listenManager.chunksBySession}
+          passagesBySession={listenManager.passagesBySession}
+          audioStore={listenManager.audioStore}
+          pinnedSessionId={listenManager.pinnedSessionId}
+          recorderState={listenManager.recorderState}
+          activeSession={listenManager.activeSession}
+          activeDurationMs={listenManager.activeDurationMs}
+          audioLevel={listenManager.audioLevel}
+          segmentCount={listenManager.segmentCount}
+          recorderError={listenManager.recorderError}
+          liveTranscriptPassages={listenManager.liveTranscriptPassages}
+          interimTranscriptText={listenManager.interimTranscriptText}
+          initialTarget={listenPageTarget}
+          initialOpenSetup={listenAutoOpenSetup}
+          onClose={handleCloseListenPage}
+          onDiscussSession={(sid) => {
+            listenManager.setPinnedSessionId(sid);
+            handleCloseListenPage();
+            setIsHomeView(false);
+          }}
+          onStartListenSession={listenManager.startListenSession}
+          onPauseListenSession={listenManager.pauseListenSession}
+          onResumeListenSession={listenManager.resumeListenSession}
+          onStopListenSession={listenManager.stopListenSession}
+          onRenameSession={listenManager.renameSession}
+          onAddBookmark={listenManager.addBookmark}
+          onRemoveBookmark={listenManager.removeBookmark}
+          onAddAnnotation={listenManager.addAnnotation}
+          onUpdateAnnotation={listenManager.updateAnnotation}
+          onDeleteAnnotation={listenManager.deleteAnnotation}
+          onCorrectPassage={listenManager.correctPassage}
+          onUpdateRetention={listenManager.updateRetention}
+          onRetryIncompleteTasks={listenManager.retryIncompleteTasks}
+          onDeleteSession={handleDeleteListenSession}
+        />
       ) : (
         <>
       {/* Subtle architectural monochrome surface sheen */}
@@ -1127,25 +985,18 @@ export default function App() {
           {!isLiveMode && (
             <button
               type="button"
-              onClick={() => setShow3DChair(true)}
-              aria-label="Show 3D chair"
-              title="3D Chair"
-              className="inline-flex h-11 items-center justify-center gap-1 rounded-full px-2.5 text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10"
-            >
-              <Box className="h-[17px] w-[17px]" strokeWidth={1.75} />
-              <span className="font-mono-code text-[11px] font-semibold tracking-tight">3D</span>
-            </button>
-          )}
-
-          {!isLiveMode && (
-            <button
-              type="button"
-              onClick={() => setIsListenLibraryOpen(true)}
-              aria-label="Open Listen sessions library"
-              title="Sessions"
-              className="inline-flex h-11 w-11 items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
+              onClick={() => handleOpenListenPage()}
+              aria-label="Open Listen"
+              title="Listen"
+              className="relative inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-zinc-600 transition-colors hover:bg-zinc-950/[0.08] hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white sm:h-10 sm:w-10"
             >
               <Ear className="h-[17px] w-[17px]" strokeWidth={1.75} />
+              {isListenRecordingActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-2 top-2 h-2 w-2 animate-pulse rounded-full bg-red-500"
+                />
+              )}
             </button>
           )}
 
@@ -1353,11 +1204,9 @@ export default function App() {
                   attachment={attachment}
                   onAttach={setAttachment}
                   onOpenConnectors={handleOpenConnectors}
-                  onOpenListen={() => {
-                    if (!isListenRecordingActive) {
-                      setIsListenActivationOpen(true);
-                    }
-                  }}
+                  onOpenListen={() =>
+                    handleOpenListenPage({ startSetup: !isListenRecordingActive })
+                  }
                   isListenRecording={isListenRecordingActive}
                   pinnedListenSession={pinnedListenSessionSummary}
                   onClearPinnedListenSession={() => listenManager.setPinnedSessionId(null)}
@@ -1471,7 +1320,7 @@ export default function App() {
                                 isPinned={
                                   listenManager.pinnedSessionId === linkedSession.sessionId
                                 }
-                                onOpen={(sid) => handleOpenInspector(sid)}
+                                onOpen={(sid) => handleOpenListenPage({ target: { sessionId: sid } })}
                                 onPinToDiscuss={handlePinListenSessionToDiscuss}
                               />
                             </article>
@@ -1589,11 +1438,9 @@ export default function App() {
                 attachment={attachment}
                 onAttach={setAttachment}
                 onOpenConnectors={handleOpenConnectors}
-                onOpenListen={() => {
-                  if (!isListenRecordingActive) {
-                    setIsListenActivationOpen(true);
-                  }
-                }}
+                onOpenListen={() =>
+                  handleOpenListenPage({ startSetup: !isListenRecordingActive })
+                }
                 isListenRecording={isListenRecordingActive}
                 pinnedListenSession={pinnedListenSessionSummary}
                 onClearPinnedListenSession={() => listenManager.setPinnedSessionId(null)}
@@ -1617,85 +1464,6 @@ export default function App() {
         recentConnectors={recentConnectors}
         onToggleConnector={handleToggleConnector}
         onClose={handleCloseConnectors}
-      />
-
-      <ListenActivationModal
-        isOpen={isListenActivationOpen}
-        isStarting={isStartingListen}
-        defaultSessionType={show3DChair ? selectedListenType : 'meeting'}
-        errorMessage={listenManager.recorderError}
-        onClose={() => setIsListenActivationOpen(false)}
-        onStart={async (input) => {
-          setIsStartingListen(true);
-          try {
-            await listenManager.startListenSession(input);
-            setIsListenActivationOpen(false);
-          } catch {
-            // Inline error displayed inside modal
-          } finally {
-            setIsStartingListen(false);
-          }
-        }}
-      />
-
-      <ListenLibraryDrawer
-        isOpen={isListenLibraryOpen}
-        sessions={listenManager.sessions}
-        chunksBySession={listenManager.chunksBySession}
-        passagesBySession={listenManager.passagesBySession}
-        pinnedSessionId={listenManager.pinnedSessionId}
-        isRecording={isListenRecordingActive}
-        onClose={() => setIsListenLibraryOpen(false)}
-        onStartNewListen={() => setIsListenActivationOpen(true)}
-        onDiscussSession={(sid) => {
-          listenManager.setPinnedSessionId(sid);
-          setIsHomeView(false);
-        }}
-        onSelectSession={(sid, chunkId, ts) => {
-          setIsListenLibraryOpen(false);
-          handleOpenInspector(sid, chunkId ?? null, ts ?? null);
-        }}
-      />
-
-      <ListenSessionModal
-        isOpen={Boolean(listenInspectorTarget)}
-        session={
-          listenInspectorTarget
-            ? listenManager.sessionMap.get(listenInspectorTarget.sessionId) ?? null
-            : null
-        }
-        chunks={
-          listenInspectorTarget
-            ? listenManager.chunksBySession[listenInspectorTarget.sessionId] ?? []
-            : []
-        }
-        passages={
-          listenInspectorTarget
-            ? listenManager.passagesBySession[listenInspectorTarget.sessionId] ?? []
-            : []
-        }
-        audioStore={listenManager.audioStore}
-        isPinned={
-          Boolean(listenInspectorTarget) &&
-          listenManager.pinnedSessionId === listenInspectorTarget?.sessionId
-        }
-        initialChunkId={listenInspectorTarget?.chunkId}
-        initialTimestampMs={listenInspectorTarget?.timestampMs}
-        onClose={() => setListenInspectorTarget(null)}
-        onPinToDiscuss={(sid) => {
-          listenManager.setPinnedSessionId(sid);
-          setIsHomeView(false);
-        }}
-        onRenameSession={listenManager.renameSession}
-        onAddBookmark={listenManager.addBookmark}
-        onRemoveBookmark={listenManager.removeBookmark}
-        onAddAnnotation={listenManager.addAnnotation}
-        onUpdateAnnotation={listenManager.updateAnnotation}
-        onDeleteAnnotation={listenManager.deleteAnnotation}
-        onCorrectPassage={listenManager.correctPassage}
-        onUpdateRetention={listenManager.updateRetention}
-        onRetryIncompleteTasks={listenManager.retryIncompleteTasks}
-        onDeleteSession={handleDeleteListenSession}
       />
     </div>
   );
