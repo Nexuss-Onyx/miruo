@@ -8,6 +8,12 @@
   <em>"Memory is not context."</em>
 </p>
 
+<br />
+
+<p align="center">
+  <img src="docs/assets/preview.png" width="840" alt="MIRUO" />
+</p>
+
 ## Why
 
 Most conversational software either forgets everything when a session ends, or keeps piling old messages into the window until focus breaks down.
