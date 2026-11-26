@@ -301,7 +301,7 @@ export function ListenSessionsPanel({
                       duration: prefersReducedMotion ? 0.12 : 0.2,
                       ease: [0.16, 1, 0.3, 1],
                     }}
-                    className="absolute right-0 top-full z-30 mt-1.5 w-[176px] origin-top-right overflow-hidden rounded-2xl border border-zinc-950/[0.09] bg-[#f6f7f9] p-1.5 shadow-[0_20px_48px_-12px_rgba(9,9,11,0.22),0_4px_14px_-4px_rgba(9,9,11,0.08)] dark:border-white/[0.12] dark:bg-[#141418] dark:shadow-[0_24px_56px_-14px_rgba(0,0,0,0.88)]"
+                    className="absolute right-0 top-full z-30 mt-1.5 w-max min-w-[142px] origin-top-right overflow-hidden rounded-2xl border border-zinc-950/[0.09] bg-[#f6f7f9] p-1.5 shadow-[0_20px_48px_-12px_rgba(9,9,11,0.22),0_4px_14px_-4px_rgba(9,9,11,0.08)] dark:border-white/[0.12] dark:bg-[#141418] dark:shadow-[0_24px_56px_-14px_rgba(0,0,0,0.88)]"
                   >
                     {LISTEN_STATUS_FILTER_KEYS.map((key, idx) => {
                       const isSelected = selectedStatuses.includes(key);
@@ -327,7 +327,7 @@ export function ListenSessionsPanel({
                             delay: prefersReducedMotion ? 0 : idx * 0.045,
                             ease: [0.16, 1, 0.3, 1],
                           }}
-                          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                          className={`flex w-full cursor-pointer items-center justify-between gap-3 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-left text-[12px] transition-colors ${
                             isSelected
                               ? 'bg-zinc-950/[0.06] text-zinc-950 dark:bg-white/[0.1] dark:text-white'
                               : 'text-zinc-700 hover:bg-zinc-950/[0.04] hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-white'

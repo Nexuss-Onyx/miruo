@@ -171,7 +171,8 @@ export function MiruoPresence({
     <div
       data-mascot-state={liveMode ? 'live' : state}
       data-live-mode={liveMode ? 'true' : 'false'}
-      className="relative flex items-center justify-center"
+      onDragStart={(e) => e.preventDefault()}
+      className="pointer-events-none relative flex select-none items-center justify-center [-webkit-touch-callout:none] [-webkit-user-drag:none]"
     >
       {/* Subtle monochrome ground halo during active thinking or voice listening */}
       <div
@@ -205,9 +206,11 @@ export function MiruoPresence({
               <img
                 src={miruoLightImg}
                 alt="MIRUO mascot"
+                draggable={false}
+                onDragStart={(e) => e.preventDefault()}
                 referrerPolicy="no-referrer"
                 onError={() => setLightFailed(true)}
-                className="h-full w-full select-none object-contain mix-blend-multiply brightness-[1.03] contrast-[1.12] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
+                className="pointer-events-none h-full w-full select-none object-contain mix-blend-multiply brightness-[1.03] contrast-[1.12] [-webkit-user-drag:none] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
               />
               {/* Resting light-mode blinking eyelids tucked beneath straight brow */}
               <div aria-hidden="true" className="pointer-events-none absolute inset-0">
@@ -250,9 +253,11 @@ export function MiruoPresence({
               <img
                 src={miruoListenLightImg}
                 alt="MIRUO mascot listening attentively"
+                draggable={false}
+                onDragStart={(e) => e.preventDefault()}
                 referrerPolicy="no-referrer"
                 onError={() => setListenLightFailed(true)}
-                className="h-full w-full select-none object-contain mix-blend-multiply brightness-[1.03] contrast-[1.12] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
+                className="pointer-events-none h-full w-full select-none object-contain mix-blend-multiply brightness-[1.03] contrast-[1.12] [-webkit-user-drag:none] [mask-image:radial-gradient(ellipse_74%_88%_at_50%_50%,black_62%,transparent_96%)]"
               />
               <div aria-hidden="true" className="pointer-events-none absolute inset-0">
                 <span
@@ -307,9 +312,11 @@ export function MiruoPresence({
               <img
                 src={miruoDarkImg}
                 alt="MIRUO mascot"
+                draggable={false}
+                onDragStart={(e) => e.preventDefault()}
                 referrerPolicy="no-referrer"
                 onError={() => setDarkFailed(true)}
-                className="h-full w-full select-none object-contain mix-blend-lighten contrast-[1.04] [mask-image:radial-gradient(ellipse_66%_78%_at_50%_48%,black_44%,transparent_88%)]"
+                className="pointer-events-none h-full w-full select-none object-contain mix-blend-lighten contrast-[1.04] [-webkit-user-drag:none] [mask-image:radial-gradient(ellipse_66%_78%_at_50%_48%,black_44%,transparent_88%)]"
               />
               <div aria-hidden="true" className="pointer-events-none absolute inset-0">
                 <span
@@ -351,9 +358,11 @@ export function MiruoPresence({
               <img
                 src={miruoListenDarkImg}
                 alt="MIRUO mascot listening attentively"
+                draggable={false}
+                onDragStart={(e) => e.preventDefault()}
                 referrerPolicy="no-referrer"
                 onError={() => setListenDarkFailed(true)}
-                className="h-full w-full select-none object-contain mix-blend-lighten contrast-[1.04] [mask-image:radial-gradient(ellipse_66%_78%_at_50%_48%,black_44%,transparent_88%)]"
+                className="pointer-events-none h-full w-full select-none object-contain mix-blend-lighten contrast-[1.04] [-webkit-user-drag:none] [mask-image:radial-gradient(ellipse_66%_78%_at_50%_48%,black_44%,transparent_88%)]"
               />
               <div aria-hidden="true" className="pointer-events-none absolute inset-0">
                 <span
