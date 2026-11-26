@@ -253,34 +253,28 @@ export function ListenSessionsPanel({
               <button
                 type="button"
                 onClick={() => setStatusMenuOpen((v) => !v)}
-                aria-label="Filter by session status"
+                aria-label={
+                  selectedStatuses.length > 0
+                    ? `Filter by session status (${formatListenStatusTriggerLabel(selectedStatuses)})`
+                    : 'Filter by session status'
+                }
                 aria-haspopup="menu"
                 aria-expanded={statusMenuOpen}
-                title="Filter status (Ready, Processing, Partial)"
-                className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium whitespace-nowrap transition-all duration-150 ${
+                title={
+                  selectedStatuses.length > 0
+                    ? `Status: ${formatListenStatusTriggerLabel(selectedStatuses)}`
+                    : 'Filter status'
+                }
+                className={`inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-all duration-150 ${
                   selectedStatuses.length > 0 || statusMenuOpen
-                    ? 'bg-zinc-950/[0.09] text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] dark:bg-white/[0.15] dark:text-white dark:shadow-none'
-                    : 'text-zinc-600 hover:bg-zinc-950/[0.04] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-white'
+                    ? 'bg-zinc-950/[0.11] text-zinc-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] dark:bg-white/[0.16] dark:text-white dark:shadow-none'
+                    : 'text-zinc-600 hover:bg-zinc-950/[0.05] hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white'
                 }`}
               >
-                {selectedStatuses.length === 1 && selectedStatuses[0] === 'ready' && (
-                  <Check size={12} strokeWidth={2.4} className="text-emerald-600 dark:text-emerald-400" />
-                )}
-                {selectedStatuses.length === 1 && selectedStatuses[0] === 'processing' && (
-                  <Loader2
-                    size={12}
-                    strokeWidth={2.2}
-                    className={hasActiveProcessing ? 'animate-spin' : ''}
-                  />
-                )}
-                {selectedStatuses.length === 1 && selectedStatuses[0] === 'partial' && (
-                  <PartialProgressGlyph className="h-3 w-3 text-amber-600 dark:text-amber-400" />
-                )}
-                <span>{formatListenStatusTriggerLabel(selectedStatuses)}</span>
                 <ChevronDown
-                  size={12}
-                  strokeWidth={2}
-                  className={`opacity-70 transition-transform duration-200 ${
+                  size={17}
+                  strokeWidth={2.25}
+                  className={`transition-transform duration-200 ${
                     statusMenuOpen ? 'rotate-180' : ''
                   }`}
                 />
