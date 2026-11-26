@@ -109,12 +109,17 @@ Alongside raw events, a separate Personal Understanding system maintains a groun
 
 It separates what was stated directly from what was inferred or later corrected, and tracks whether each point is active, uncertain, outdated, or replaced. Before anything enters the active profile, it is checked against past history for supporting or conflicting evidence.
 
-### Recorded Audio Memory (Listen)
+### Listen — Spoken Audio Memory
 
-Long audio sessions—meetings, lectures, or live conversations—move through five separate steps so an error during transcription or summarizing never loses the original recording:
+Listen began with an idea inspired by [watchOS Audio Intelligence](https://www.wired.com/story/apple-watch-audio-intelligence-live-rewind-siri-recap/) (Live Rewind and Siri Recap)—built around catching spoken moments before they slip away. In MIRUO, that grew beyond simply echoing or recapping words into an assistant that holds structured memories of what happened and lets you talk through them afterward.
+
+Turn Listen on during a lecture, meeting, or live conversation and leave it running. As audio comes in, MIRUO saves the recording and turns speech into memory step by step:
 
 ```text
-Audio Segments ─▶ Full Transcript ─▶ Topic Chunks ─▶ Chunk Notes ─▶ Session Summary
+Audio Segments ─▶ Full Transcript ─▶ Topic Chapters ─▶ Chapter Summaries ─▶ Session Overview
 ```
 
-Original recordings remain stored safely on their own, while completed sessions feed into the same search system as text and voice conversations.
+- **Continuous recording and transcription** — Captures audio continuously alongside a running, timestamped transcript. Original audio stays saved on its own, so a transcription or summary error never loses the recording.
+- **YouTube-style topic chapters** — Divides long recordings at natural topic shifts and pauses into clear chapters instead of one long wall of text. Each chapter carries its own title, summary, key points, decisions, and open questions.
+- **Full session overview** — Brings every chapter together into a single clear recap of what mattered, what was decided, and what still needs follow-up.
+- **Chat with the memory** — Every recording, chapter, and transcript line enters the same search and memory system with exact timestamps, letting you pin a session or ask questions naturally later—turning lectures and meetings into memories you can actually talk with, not static notes.
