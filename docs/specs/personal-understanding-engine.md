@@ -4,7 +4,7 @@
 **Document status:** Engineering Specification — Draft v0.1 (Approved Baseline)  
 **System:** Miruo  
 **Architecture Version:** v3 (Phase 3 — Personal Understanding)  
-**Depends on:** v2 (Phase 2 — Lifelong Hierarchical Memory & Dual-Intelligence System, Completed — see `SPECS/hiercherical-memory.md` and `REPORT.md`)  
+**Depends on:** v2 (Phase 2 — Lifelong Hierarchical Memory & Dual-Intelligence System — see `docs/specs/hierarchical-memory.md`)  
 **UI Policy:** **Zero UI Changes** — all PUE storage, extraction, evaluation, retrieval, and context assembly subsystems operate strictly under the hood across backend, transport, and conversational inference layers without altering any visual components, layout, or CSS.  
 **Primary output:** A structured, evidence-backed, continuously evolving model of an individual.
 
@@ -95,7 +95,7 @@ It owns its own derived records and their lifecycle.
 
 ## 2.3 Conversational inference system
 
-Miruo's existing conversational model (`MIRUO_PERSONA.md` + Chat SSE / Live Voice pipelines) remains responsible for generating responses.
+Miruo's existing conversational model (`system-prompts/MIRUO_PERSONA.md` + Chat SSE / Live Voice pipelines) remains responsible for generating responses.
 
 The PUE provides relevant personal context to the inference system.
 
@@ -894,12 +894,12 @@ The Profile Manager remains responsible for validation and persistence.
 
 ## 7.5 Prompt management
 
-Prompts should be versioned software assets under `prompts/`.
+Prompts should be versioned software assets under `system-prompts/pue/`.
 
 Initial v3 prompt definitions:
 
 ```text
-prompts/
+system-prompts/pue/
 ├── PUE_SIGNAL_EXTRACTOR.md
 ├── PUE_EVIDENCE_EVALUATOR.md
 ├── PUE_PATTERN_CONSOLIDATOR.md

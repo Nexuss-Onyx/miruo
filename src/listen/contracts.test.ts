@@ -320,7 +320,7 @@ test('validateSessionSynthesisProposal validates completed chunk synthesis and f
   assert.equal(invalid.ok, false);
 });
 
-test('Listen prompt assets load cleanly from prompts/LISTEN_*.md and contracts.ts stays browser-safe', () => {
+test('Listen prompt assets load cleanly from system-prompts/listen/LISTEN_*.md and contracts.ts stays browser-safe', () => {
   clearListenPromptCache();
   const segmenter = loadListenPrompt('context_segmenter');
   const structurer = loadListenPrompt('chunk_structurer');
@@ -331,7 +331,7 @@ test('Listen prompt assets load cleanly from prompts/LISTEN_*.md and contracts.t
   assert.ok(synthesizer.includes(LISTEN_PROMPT_VERSIONS.session_synthesizer));
 
   for (const file of Object.values(LISTEN_PROMPT_FILES)) {
-    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'prompts', file)), true);
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'system-prompts', 'listen', file)), true);
   }
 
   const contractsSource = fs.readFileSync(

@@ -1,6 +1,4 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { loadSystemPromptMarkdown } from '../server/promptLoader.js';
 
 export type ListenPromptKind =
   | 'context_segmenter'
@@ -37,26 +35,10 @@ export function loadListenPrompt(kind: ListenPromptKind): string {
   const cached = listenPromptCache.get(kind);
   if (cached) return cached;
 
-  const fileName = LISTEN_PROMPT_FILES[kind];
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidatePaths = [
-    path.resolve(process.cwd(), 'prompts', fileName),
-    path.resolve(moduleDir, '../../prompts', fileName),
-    path.resolve(moduleDir, '../../../prompts', fileName),
-  ];
-
-  for (const candidatePath of candidatePaths) {
-    try {
-      if (fs.existsSync(candidatePath)) {
-        const content = fs.readFileSync(candidatePath, 'utf8').trim();
-        if (content) {
-          listenPromptCache.set(kind, content);
-          return content;
-        }
-      }
-    } catch {
-      // Try next candidate path
-    }
+  const content = loadSystemPromptMarkdown(['listen', LISTEN_PROMPT_FILES[kind]], '');
+  if (content) {
+    listenPromptCache.set(kind, content);
+    return content;
   }
 
   return FALLBACK_LISTEN_PROMPTS[kind];

@@ -11,7 +11,7 @@
 MIRUO v2 separates **human-facing conversational presence** from **internal memory cognition**:
 
 1. **Foreground Conversational Intelligence** (Chat SSE `/api/chat` + Live Voice `/live` & `/api/live-token`)
-   - Governed by `MIRUO_PERSONA.md`.
+   - Governed by `system-prompts/MIRUO_PERSONA.md`.
    - Talks fluidly with the user in real time; never mentions memory systems, indexes, background workers, or internal state.
    - Receives only **L4 — Inference Context** built dynamically from the **Working Memory Workspace (WMW)**.
 2. **Simultaneous Background Memory Controller & Workforce** (Under-the-hood dedicated AI)
@@ -47,7 +47,7 @@ Model Context (L4) ◀── Budget Assembly ◀── Working Memory Workspace 
 | **L1** | **Memory Index** | Persistent (Indexed) | Lightweight metadata envelopes, controlled categories, entities, dates, topics, relations, importance, confidence, and pointers. | Summarized as a compact Navigation Manifest (Component B). |
 | **L2** | **Knowledge Hierarchy** | Persistent | Structured semantic records, episodic summaries, entity profiles, project histories, and multi-scale Temporal Tree nodes (Day → Year). | Selectively retrieved on demand into Component D. |
 | **L3** | **Working Memory** | Dynamic / Per-Session + Per-Turn | **Working Memory Workspace (WMW)**: Core Memory (A) + Navigation Manifest (B) + Session State (C) + Retrieved Payload (D). | Source pool for L4 assembly. |
-| **L4** | **Inference Context** | Ephemeral / Per-Request | Final provider-budgeted payload: `MIRUO_PERSONA.md`, recent dialogue turns, WMW slices, retrieved evidence, and reserved output tokens. | Sent directly to Gemini per turn. |
+| **L4** | **Inference Context** | Ephemeral / Per-Request | Final provider-budgeted payload: `system-prompts/MIRUO_PERSONA.md`, recent dialogue turns, WMW slices, retrieved evidence, and reserved output tokens. | Sent directly to Gemini per turn. |
 
 > **Architectural Rule:** **L1** tells Miruo *where* knowledge exists. **L2** contains the knowledge. **L3** selects what matters *now*. **L4** contains *only* what the model needs to answer cleanly.
 
@@ -200,7 +200,7 @@ We enforce a clear separation between the **hard application ceiling** and the *
 
 | Segment | Target Budget (Normal Turn) | Notes |
 | :--- | :---: | :--- |
-| System Instructions (`MIRUO_PERSONA.md` + channel rules) | `~3,000` | Fixed behavioral constitution |
+| System Instructions (`system-prompts/MIRUO_PERSONA.md` + channel rules) | `~3,000` | Fixed behavioral constitution |
 | Component A — Core Memory | `~3,000` | Compact durable user snapshot |
 | Component B — Navigation Manifest | `~2,000` | Metadata-only index & pointers |
 | Component C — Session Working Memory | `~2,000` | Live topic, intent, decisions, loops |

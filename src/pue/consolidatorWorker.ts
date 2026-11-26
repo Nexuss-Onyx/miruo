@@ -2,7 +2,7 @@
  * MIRUO v3 — Personal Understanding Engine (PUE)
  * Phase 4 (P3.4): Personal Pattern Consolidation Worker.
  *
- * Uses `prompts/PUE_PATTERN_CONSOLIDATOR.md` via `invokeBackgroundStructuredWorker`
+ * Uses `system-prompts/pue/PUE_PATTERN_CONSOLIDATOR.md` via `invokeBackgroundStructuredWorker`
  * to analyze multiple existing understanding assertions and historical v2 evidence
  * across time, returning validated consolidation proposals and stale expiration IDs.
  * Never mutates persistent repository state directly — all commits flow through

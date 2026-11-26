@@ -1,6 +1,4 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { loadSystemPromptMarkdown } from '../server/promptLoader.js';
 
 export type BackgroundPromptKind = 'core' | 'extractor_taxonomy' | 'synthesis_consolidation';
 
@@ -26,26 +24,10 @@ export function loadBackgroundAgentPrompt(kind: BackgroundPromptKind): string {
   const cached = promptCache.get(kind);
   if (cached) return cached;
 
-  const fileName = PROMPT_FILES[kind];
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidatePaths = [
-    path.resolve(process.cwd(), 'prompts', fileName),
-    path.resolve(moduleDir, '../../prompts', fileName),
-    path.resolve(moduleDir, '../../../prompts', fileName),
-  ];
-
-  for (const candidatePath of candidatePaths) {
-    try {
-      if (fs.existsSync(candidatePath)) {
-        const content = fs.readFileSync(candidatePath, 'utf8').trim();
-        if (content) {
-          promptCache.set(kind, content);
-          return content;
-        }
-      }
-    } catch {
-      // Try next candidate path
-    }
+  const content = loadSystemPromptMarkdown(['memory', PROMPT_FILES[kind]], '');
+  if (content) {
+    promptCache.set(kind, content);
+    return content;
   }
 
   return FALLBACK_PROMPTS[kind];

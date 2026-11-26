@@ -1,6 +1,3 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import {
   Behavior,
   FunctionResponseScheduling,
@@ -13,6 +10,7 @@ import {
   type LiveConnectConfig,
   type Part,
 } from '@google/genai';
+import { loadSystemPromptMarkdown } from './promptLoader.js';
 import {
   estimateTextTokens,
   FRONTIER_TIER_MODELS,
@@ -197,25 +195,10 @@ export function loadMiruoPersonaPrompt(): string {
     return cachedPersonaMarkdown;
   }
 
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidatePaths = [
-    path.resolve(process.cwd(), 'MIRUO_PERSONA.md'),
-    path.resolve(moduleDir, '../../MIRUO_PERSONA.md'),
-    path.resolve(moduleDir, '../../../MIRUO_PERSONA.md'),
-  ];
-
-  for (const candidatePath of candidatePaths) {
-    try {
-      if (fs.existsSync(candidatePath)) {
-        const content = fs.readFileSync(candidatePath, 'utf8').trim();
-        if (content) {
-          cachedPersonaMarkdown = content;
-          return content;
-        }
-      }
-    } catch {
-      // Try next candidate path
-    }
+  const content = loadSystemPromptMarkdown(['MIRUO_PERSONA.md'], '');
+  if (content) {
+    cachedPersonaMarkdown = content;
+    return content;
   }
 
   return FALLBACK_MIRUO_PERSONA;

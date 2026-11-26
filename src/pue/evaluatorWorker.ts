@@ -3,7 +3,7 @@
  * Phase 3 (P3.3): Evidence Evaluation Worker.
  *
  * Compares candidate proposals against read-only Phase 2 (v2) historical evidence
- * and existing v3 assertions using `prompts/PUE_EVIDENCE_EVALUATOR.md`.
+ * and existing v3 assertions using `system-prompts/pue/PUE_EVIDENCE_EVALUATOR.md`.
  * Strictly rejects any hallucinated memoryId or unknown targetAssertionId outside
  * the supplied inputs, and never commits profile records directly.
  */

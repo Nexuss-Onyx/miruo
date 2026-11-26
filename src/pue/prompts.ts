@@ -1,6 +1,4 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { loadSystemPromptMarkdown } from '../server/promptLoader.js';
 
 export type PuePromptKind =
   | 'signal_extractor'
@@ -43,26 +41,10 @@ export function loadPuePrompt(kind: PuePromptKind): string {
   const cached = puePromptCache.get(kind);
   if (cached) return cached;
 
-  const fileName = PUE_PROMPT_FILES[kind];
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidatePaths = [
-    path.resolve(process.cwd(), 'prompts', fileName),
-    path.resolve(moduleDir, '../../prompts', fileName),
-    path.resolve(moduleDir, '../../../prompts', fileName),
-  ];
-
-  for (const candidatePath of candidatePaths) {
-    try {
-      if (fs.existsSync(candidatePath)) {
-        const content = fs.readFileSync(candidatePath, 'utf8').trim();
-        if (content) {
-          puePromptCache.set(kind, content);
-          return content;
-        }
-      }
-    } catch {
-      // Try next candidate path
-    }
+  const content = loadSystemPromptMarkdown(['pue', PUE_PROMPT_FILES[kind]], '');
+  if (content) {
+    puePromptCache.set(kind, content);
+    return content;
   }
 
   return FALLBACK_PUE_PROMPTS[kind];
