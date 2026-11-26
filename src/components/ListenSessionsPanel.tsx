@@ -393,14 +393,16 @@ export function ListenSessionsPanel({
 
                     <div className="mt-0.5 flex items-center gap-1.5 truncate text-[10.5px] text-zinc-500 dark:text-zinc-400">
                       <span className="font-mono-code shrink-0">
-                        {formatSessionStamp(session.startedAt)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-code shrink-0">
                         {formatTimestampMmSs(session.activeDurationMs)}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono-code truncate opacity-80">{slug}</span>
+                      <span>{LISTEN_TYPE_LABELS[session.type]}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-code truncate opacity-75">
+                        {/^\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}/.test(session.title)
+                          ? session.sessionId.replace(/^lsn_sess_/, '').slice(0, 8)
+                          : `${formatSessionStamp(session.startedAt)} · ${slug}`}
+                      </span>
                     </div>
 
                     {searchQuery.trim() && excerpt ? (

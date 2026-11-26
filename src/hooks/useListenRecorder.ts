@@ -57,6 +57,8 @@ export function useListenRecorder({
   const [activeSession, setActiveSession] = useState<ListenSession | null>(null);
   const [activeDurationMs, setActiveDurationMs] = useState(0);
   const [audioLevel, setAudioLevel] = useState(0);
+  const [audioFrequencies, setAudioFrequencies] = useState<number[]>(() => [0, 0, 0, 0, 0]);
+  const [isMuted, setIsMutedState] = useState(false);
   const [segmentCount, setSegmentCount] = useState(0);
   const [recoveredSessions, setRecoveredSessions] = useState<ListenSession[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -211,6 +213,9 @@ export function useListenRecorder({
       activeSessionRef.current = session;
       setActiveSession(session);
       setActiveDurationMs(0);
+      setAudioLevel(0);
+      setAudioFrequencies([0, 0, 0, 0, 0]);
+      setIsMutedState(false);
       setSegmentCount(0);
 
       const engine = new ListenAudioCaptureEngine({
@@ -220,6 +225,7 @@ export function useListenRecorder({
         segmentDurationMs: options.segmentDurationMs,
         callbacks: {
           onAudioLevel: (lvl) => setAudioLevel(lvl),
+          onAudioFrequencies: (bands) => setAudioFrequencies(bands),
           onPcmFrame: (frame, activeMs) => {
             onPcmFrameRef.current?.(frame, activeMs, sessionId);
           },
@@ -277,12 +283,34 @@ export function useListenRecorder({
     [startDurationTicker, userId],
   );
 
+  const setMuted = useCallback((muted: boolean) => {
+    setIsMutedState(muted);
+    engineRef.current?.setMuted(muted);
+    if (muted) {
+      setAudioLevel(0);
+      setAudioFrequencies([0, 0, 0, 0, 0]);
+    }
+  }, []);
+
+  const toggleMuted = useCallback(() => {
+    setIsMutedState((prev) => {
+      const next = !prev;
+      engineRef.current?.setMuted(next);
+      if (next) {
+        setAudioLevel(0);
+        setAudioFrequencies([0, 0, 0, 0, 0]);
+      }
+      return next;
+    });
+  }, []);
+
   const pauseRecording = useCallback(async () => {
     if (!engineRef.current || recorderState !== 'recording') return;
     stopDurationTicker();
     const activeMs = await engineRef.current.pause();
     setActiveDurationMs(activeMs);
     setAudioLevel(0);
+    setAudioFrequencies([0, 0, 0, 0, 0]);
     setRecorderState('paused');
 
     const current = activeSessionRef.current;
@@ -316,6 +344,8 @@ export function useListenRecorder({
     const { activeDurationMs: finalDurationMs } = await engine.stop();
     engineRef.current = null;
     setAudioLevel(0);
+    setAudioFrequencies([0, 0, 0, 0, 0]);
+    setIsMutedState(false);
 
     const segments = await audioStoreRef.current.listSessionSegments(current.sessionId);
     const pendingTranscriptions = segments.filter(
@@ -361,6 +391,8 @@ export function useListenRecorder({
     activeSession,
     activeDurationMs,
     audioLevel,
+    audioFrequencies,
+    isMuted,
     segmentCount,
     recoveredSessions,
     error,
@@ -370,5 +402,7 @@ export function useListenRecorder({
     pauseRecording,
     resumeRecording,
     stopRecording,
+    setMuted,
+    toggleMuted,
   };
 }

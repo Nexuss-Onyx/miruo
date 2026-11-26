@@ -174,6 +174,7 @@ export interface ListenCaptureCallbacks {
   onSegmentPersisted?: (segment: AudioSegmentRecord) => void | Promise<void>;
   onPcmFrame?: (base64Pcm16: string, activeMs: number) => void;
   onAudioLevel?: (level: number) => void;
+  onAudioFrequencies?: (bands: number[]) => void;
   onError?: (error: Error) => void;
 }
 
@@ -197,6 +198,9 @@ export class ListenAudioCaptureEngine {
 
   private stream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
+  private analyserNode: AnalyserNode | null = null;
+  private freqBuffer: Uint8Array<ArrayBuffer> | null = null;
+  private freqTimer: ReturnType<typeof setInterval> | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
   private workletUrl: string | null = null;
@@ -208,6 +212,7 @@ export class ListenAudioCaptureEngine {
   private persistChain: Promise<void> = Promise.resolve();
   private active = false;
   private rolling = false;
+  private muted = false;
   private lastLevelEmitMs = 0;
 
   constructor(options: ListenCaptureOptions) {
@@ -264,6 +269,7 @@ export class ListenAudioCaptureEngine {
       this.callbacks.onPcmFrame?.(trailing, activeMs);
     }
     this.callbacks.onAudioLevel?.(0);
+    this.callbacks.onAudioFrequencies?.([0, 0, 0, 0, 0]);
     return activeMs;
   }
 
@@ -274,8 +280,28 @@ export class ListenAudioCaptureEngine {
     if (this.audioContext && this.audioContext.state === 'suspended') {
       await this.audioContext.resume().catch(() => {});
     }
+    for (const track of this.stream.getAudioTracks()) {
+      track.enabled = !this.muted;
+    }
     this.durationTracker.resume();
     this.startSegmentRecorder(this.stream);
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.stream) {
+      for (const track of this.stream.getAudioTracks()) {
+        track.enabled = !muted;
+      }
+    }
+    if (muted) {
+      this.callbacks.onAudioLevel?.(0);
+      this.callbacks.onAudioFrequencies?.([0, 0, 0, 0, 0]);
+    }
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
   }
 
   public async flushEmergency(): Promise<void> {
@@ -338,8 +364,56 @@ export class ListenAudioCaptureEngine {
     const muteGain = ctx.createGain();
     muteGain.gain.value = 0;
 
+    if (typeof ctx.createAnalyser === 'function' && this.callbacks.onAudioFrequencies) {
+      try {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.62;
+        source.connect(analyser);
+        this.analyserNode = analyser;
+        const buf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        this.freqBuffer = buf;
+
+        const bandsHz: ReadonlyArray<readonly [number, number]> = [
+          [85, 260],
+          [260, 550],
+          [550, 1200],
+          [1200, 2400],
+          [2400, 4500],
+        ];
+        const sampleRate = ctx.sampleRate || 48_000;
+        const binCount = analyser.frequencyBinCount;
+
+        this.freqTimer = setInterval(() => {
+          if (!this.active || this.durationTracker.isPaused() || this.muted || !this.analyserNode) {
+            return;
+          }
+          this.analyserNode.getByteFrequencyData(buf);
+          const result: number[] = bandsHz.map(([lowHz, highHz]) => {
+            const startBin = Math.max(0, Math.floor((lowHz * analyser.fftSize) / sampleRate));
+            const endBin = Math.min(
+              binCount - 1,
+              Math.max(startBin, Math.ceil((highHz * analyser.fftSize) / sampleRate)),
+            );
+            let sum = 0;
+            let count = 0;
+            for (let b = startBin; b <= endBin; b++) {
+              sum += buf[b];
+              count += 1;
+            }
+            const avg = count > 0 ? sum / count / 255 : 0;
+            if (avg < 0.03) return 0;
+            return Math.min(1, Math.pow(avg * 1.75, 0.78));
+          });
+          this.callbacks.onAudioFrequencies?.(result);
+        }, 45);
+      } catch {
+        // Fallback silently if AnalyserNode unsupported
+      }
+    }
+
     const handleFloatSamples = (rawSamples: Float32Array) => {
-      if (!this.active || this.durationTracker.isPaused()) return;
+      if (!this.active || this.durationTracker.isPaused() || this.muted) return;
       const rms = computeRmsAmplitude(rawSamples);
       const now = Date.now();
       if (now - this.lastLevelEmitMs >= 50) {
@@ -484,6 +558,21 @@ export class ListenAudioCaptureEngine {
   }
 
   private teardownMedia(): void {
+    if (this.freqTimer !== null) {
+      clearInterval(this.freqTimer);
+      this.freqTimer = null;
+    }
+
+    if (this.analyserNode) {
+      try {
+        this.analyserNode.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      this.analyserNode = null;
+    }
+    this.freqBuffer = null;
+
     if (this.workletNode) {
       try {
         this.workletNode.port.onmessage = null;
@@ -525,7 +614,9 @@ export class ListenAudioCaptureEngine {
       this.audioContext = null;
     }
 
+    this.muted = false;
     this.pcmBatcher.clear();
     this.callbacks.onAudioLevel?.(0);
+    this.callbacks.onAudioFrequencies?.([0, 0, 0, 0, 0]);
   }
 }

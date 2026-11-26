@@ -74,7 +74,6 @@ export default function App() {
   const [isConnectorsOpen, setIsConnectorsOpen] = useState(false);
   const [isListenPageOpen, setIsListenPageOpen] = useState(false);
   const [listenPageTarget, setListenPageTarget] = useState<ListenPageTarget | null>(null);
-  const [listenAutoOpenSetup, setListenAutoOpenSetup] = useState(false);
   const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null);
   const [miruoUserId] = useState<string>(() => getOrCreateMiruoUserId());
   const [enabledConnectors, setEnabledConnectors] = useState<string[]>(() =>
@@ -861,9 +860,8 @@ export default function App() {
   }, [endLiveSession, flushPendingLiveSync]);
 
   const handleOpenListenPage = useCallback(
-    (opts?: { target?: ListenPageTarget | null; startSetup?: boolean }) => {
+    (opts?: { target?: ListenPageTarget | null }) => {
       setListenPageTarget(opts?.target ?? null);
-      setListenAutoOpenSetup(Boolean(opts?.startSetup));
       setIsListenPageOpen(true);
     },
     [],
@@ -872,7 +870,6 @@ export default function App() {
   const handleCloseListenPage = useCallback(() => {
     setIsListenPageOpen(false);
     setListenPageTarget(null);
-    setListenAutoOpenSetup(false);
   }, []);
 
   const handleOpenListenCitation = useCallback(
@@ -895,18 +892,6 @@ export default function App() {
     [listenManager],
   );
 
-  const handleDeleteListenSession = useCallback(
-    async (sessionId: string) => {
-      const removed = await listenManager.deleteSession(sessionId);
-      if (removed) {
-        setListenPageTarget((prev) => (prev?.sessionId === sessionId ? null : prev));
-        setMessages((prev) => prev.filter((m) => m.listenSessionId !== sessionId));
-      }
-      return removed;
-    },
-    [listenManager],
-  );
-
   return (
     <div className="fixed inset-0 flex w-full flex-col overflow-hidden bg-[#dfe2e6] text-zinc-950 dark:bg-[#060607] dark:text-zinc-100">
       {isListenPageOpen ? (
@@ -921,12 +906,12 @@ export default function App() {
           activeSession={listenManager.activeSession}
           activeDurationMs={listenManager.activeDurationMs}
           audioLevel={listenManager.audioLevel}
-          segmentCount={listenManager.segmentCount}
+          audioFrequencies={listenManager.audioFrequencies}
+          isMuted={listenManager.isMuted}
           recorderError={listenManager.recorderError}
           liveTranscriptPassages={listenManager.liveTranscriptPassages}
           interimTranscriptText={listenManager.interimTranscriptText}
           initialTarget={listenPageTarget}
-          initialOpenSetup={listenAutoOpenSetup}
           onClose={handleCloseListenPage}
           onDiscussSession={(sid) => {
             listenManager.setPinnedSessionId(sid);
@@ -937,6 +922,7 @@ export default function App() {
           onPauseListenSession={listenManager.pauseListenSession}
           onResumeListenSession={listenManager.resumeListenSession}
           onStopListenSession={listenManager.stopListenSession}
+          onToggleMuted={listenManager.toggleMuted}
           onRenameSession={listenManager.renameSession}
           onAddBookmark={listenManager.addBookmark}
           onRemoveBookmark={listenManager.removeBookmark}
@@ -944,9 +930,7 @@ export default function App() {
           onUpdateAnnotation={listenManager.updateAnnotation}
           onDeleteAnnotation={listenManager.deleteAnnotation}
           onCorrectPassage={listenManager.correctPassage}
-          onUpdateRetention={listenManager.updateRetention}
           onRetryIncompleteTasks={listenManager.retryIncompleteTasks}
-          onDeleteSession={handleDeleteListenSession}
         />
       ) : (
         <>
@@ -1204,9 +1188,7 @@ export default function App() {
                   attachment={attachment}
                   onAttach={setAttachment}
                   onOpenConnectors={handleOpenConnectors}
-                  onOpenListen={() =>
-                    handleOpenListenPage({ startSetup: !isListenRecordingActive })
-                  }
+                  onOpenListen={() => handleOpenListenPage()}
                   isListenRecording={isListenRecordingActive}
                   pinnedListenSession={pinnedListenSessionSummary}
                   onClearPinnedListenSession={() => listenManager.setPinnedSessionId(null)}
@@ -1438,9 +1420,7 @@ export default function App() {
                 attachment={attachment}
                 onAttach={setAttachment}
                 onOpenConnectors={handleOpenConnectors}
-                onOpenListen={() =>
-                  handleOpenListenPage({ startSetup: !isListenRecordingActive })
-                }
+                onOpenListen={() => handleOpenListenPage()}
                 isListenRecording={isListenRecordingActive}
                 pinnedListenSession={pinnedListenSessionSummary}
                 onClearPinnedListenSession={() => listenManager.setPinnedSessionId(null)}

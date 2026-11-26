@@ -371,6 +371,20 @@ const SESSION_TYPE_LABELS: Record<ListenSessionType, string> = {
   other: 'Session',
 };
 
+export function formatListenTimestampTitle(startedAtIso: string): string {
+  const parsedDate = new Date(startedAtIso);
+  if (Number.isNaN(parsedDate.getTime())) {
+    return startedAtIso.slice(0, 19).replace('T', ' ') || 'Session';
+  }
+  const yyyy = parsedDate.getFullYear();
+  const mm = String(parsedDate.getMonth() + 1).padStart(2, '0');
+  const dd = String(parsedDate.getDate()).padStart(2, '0');
+  const hh = String(parsedDate.getHours()).padStart(2, '0');
+  const min = String(parsedDate.getMinutes()).padStart(2, '0');
+  const sec = String(parsedDate.getSeconds()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}:${sec}`;
+}
+
 export function buildInitialListenSessionTitle(
   type: ListenSessionType,
   startedAtIso: string,
@@ -389,7 +403,7 @@ export function buildInitialListenSessionTitle(
     const truncated = cleanHint.length > 48 ? `${cleanHint.slice(0, 45).trim()}...` : cleanHint;
     return `${typeLabel}: ${truncated} (${dateLabel})`;
   }
-  return `${typeLabel} — ${dateLabel}`;
+  return formatListenTimestampTitle(startedAtIso);
 }
 
 // ---------------------------------------------------------------------------

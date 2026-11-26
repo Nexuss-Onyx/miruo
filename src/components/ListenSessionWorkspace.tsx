@@ -11,18 +11,12 @@ import {
   Play,
   RefreshCw,
   Search,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
 import type { ListenAudioStoreAdapter } from '../listen/audioStore';
 import { formatTimestampMmSs } from '../listen/chunker';
-import {
-  LISTEN_AUDIO_RETENTION_POLICIES,
-  type ListenAudioRetentionPolicy,
-  type ListenSession,
-  type TranscriptPassage,
-} from '../listen/contracts';
+import type { ListenSession, TranscriptPassage } from '../listen/contracts';
 import { searchListenMemory } from '../listen/search';
 import type { StoredContextualChunkRecord } from '../listen/sessionStore';
 import { ListenAudioPlayer, type ListenAudioSeekRequest } from './ListenAudioPlayer';
@@ -59,17 +53,8 @@ export interface ListenSessionWorkspaceProps {
     passageId: string,
     correctedText: string,
   ) => Promise<unknown>;
-  onUpdateRetention: (sessionId: string, policy: ListenAudioRetentionPolicy) => Promise<unknown>;
   onRetryIncompleteTasks: (sessionId: string) => Promise<unknown>;
-  onDeleteSession: (sessionId: string) => Promise<unknown>;
 }
-
-const RETENTION_OPTIONS: Record<ListenAudioRetentionPolicy, string> = {
-  retain_indefinitely: 'Keep audio indefinitely',
-  retain_90_days: 'Keep audio 90 days',
-  retain_30_days: 'Keep audio 30 days',
-  transcript_only_after_processing: 'Transcript only (delete audio)',
-};
 
 export function ListenSessionWorkspace({
   session,
@@ -88,9 +73,7 @@ export function ListenSessionWorkspace({
   onUpdateAnnotation,
   onDeleteAnnotation,
   onCorrectPassage,
-  onUpdateRetention,
   onRetryIncompleteTasks,
-  onDeleteSession,
 }: ListenSessionWorkspaceProps) {
   const [inSessionQuery, setInSessionQuery] = useState('');
   const [expandedChunkIds, setExpandedChunkIds] = useState<Set<string>>(new Set());
@@ -116,10 +99,8 @@ export function ListenSessionWorkspace({
   const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
   const [editingAnnotationDraft, setEditingAnnotationDraft] = useState('');
 
-  // Retry & permanent deletion confirmation
+  // Retry task state
   const [isRetrying, setIsRetrying] = useState(false);
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
 
   const chunkElementRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const seekNonceRef = useRef(0);
@@ -144,7 +125,6 @@ export function ListenSessionWorkspace({
     setTitleDraft(session.title);
     setEditingPassageId(null);
     setRevealedRawPassageIds(new Set());
-    setConfirmDeleteOpen(false);
     setBookmarkLabel('');
     setAnnotationDraft('');
     setEditingAnnotationId(null);
@@ -282,16 +262,6 @@ export function ListenSessionWorkspace({
       await onRetryIncompleteTasks(session.sessionId);
     } finally {
       setIsRetrying(false);
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    if (isDeleting) return;
-    setIsDeleting(true);
-    try {
-      await onDeleteSession(session.sessionId);
-    } finally {
-      setIsDeleting(false);
     }
   };
 
@@ -1103,81 +1073,6 @@ export function ListenSessionWorkspace({
                   })}
                 </div>
               )}
-            </section>
-
-            {/* Audio Storage & Privacy Controls Card */}
-            <section className="liquid-glass-surface space-y-4 rounded-[22px] p-4.5">
-              <h2 className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>Audio & Privacy</span>
-              </h2>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="listen-workspace-retention"
-                  className="block text-xs font-medium text-zinc-800 dark:text-zinc-200"
-                >
-                  Local audio retention
-                </label>
-                <select
-                  id="listen-workspace-retention"
-                  value={session.audioRetentionPolicy}
-                  onChange={(e) =>
-                    void onUpdateRetention(
-                      session.sessionId,
-                      e.target.value as ListenAudioRetentionPolicy,
-                    )
-                  }
-                  className="w-full rounded-xl border border-zinc-950/14 bg-white/65 px-3 py-2 text-xs text-zinc-950 focus:outline-none dark:border-white/14 dark:bg-[#141417] dark:text-zinc-100"
-                >
-                  {LISTEN_AUDIO_RETENTION_POLICIES.map((policy) => (
-                    <option key={policy} value={policy}>
-                      {RETENTION_OPTIONS[policy]}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  Switching to transcript-only removes stored audio segments while keeping
-                  summaries and transcript passages.
-                </p>
-              </div>
-
-              <div className="border-t border-zinc-950/[0.07] pt-3.5 dark:border-white/[0.08]">
-                {!confirmDeleteOpen ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteOpen(true)}
-                    className="inline-flex min-h-[34px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-zinc-950/15 px-3.5 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-950 hover:text-white dark:border-white/16 dark:text-zinc-200 dark:hover:bg-white dark:hover:text-zinc-950"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Delete session permanently</span>
-                  </button>
-                ) : (
-                  <div className="space-y-2.5 rounded-xl border border-zinc-950/15 bg-white/50 p-3 dark:border-white/16 dark:bg-white/[0.04]">
-                    <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                      This permanently removes audio, transcript, and notes from this device.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => void handleConfirmDelete()}
-                        className="chrome-button-primary inline-flex min-h-[30px] flex-1 cursor-pointer items-center justify-center rounded-full px-3 text-xs font-semibold disabled:opacity-50"
-                      >
-                        {isDeleting ? 'Deleting...' : 'Confirm delete'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => setConfirmDeleteOpen(false)}
-                        className="inline-flex min-h-[30px] cursor-pointer items-center rounded-full px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-950/[0.06] dark:text-zinc-400 dark:hover:bg-white/[0.08]"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
             </section>
           </aside>
         </div>
