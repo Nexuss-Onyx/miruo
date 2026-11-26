@@ -10,105 +10,105 @@
 
 ## Why
 
-Conventional software treats conversation as either disposable or flat. Sessions reset when a window closes, or raw transcripts accumulate until active reasoning drowns in its own history.
+Most conversational software either forgets everything when a session ends, or keeps piling old messages into the window until focus breaks down.
 
-MIRUO is shaped around a single continuous conversation across text, voice, and ambient audio. For continuity to hold over time without eroding coherence, long-term memory cannot occupy the same plane as active inference. History must organize itself quietly underneath while each turn receives only what the moment requires.
+MIRUO is built for one ongoing conversation across text, voice, and recorded audio. To remember things over time without crowding every reply, long-term memory has to stay separate from what is read in the moment. History should be organized quietly in the background, while each reply only sees what matters right now.
 
 ## How It Differs
 
-- **Dual-Intelligence Separation** — Conversational presence and memory cognition run as independent loops. The foreground voice responds naturally without referencing internal state; background workers inspect completed turns out of band.
-- **Metadata Before Content** — Retrieval navigates compact structural envelopes first to identify *where* relevant history resides, escalating to full records or verbatim source turns only when verification is required.
-- **Single-Writer Provenance** — Background cognition never mutates durable memory directly. All writes pass through a transactional controller that validates schemas, binds `source_refs`, and preserves change history through explicit supersession rather than silent overwrites.
-- **Understanding Separate From Recall** — Recording what happened is distinct from modeling what it means. Evolving preferences, patterns, and goals are evaluated against historical evidence separately from raw episodic logs.
+- **Two separate loops** — One loop talks to you in real time. A second loop runs quietly in the background to sort, connect, and update memory without slowing down the conversation.
+- **Index first, details second** — Instead of reading everything every time, MIRUO checks a compact index to see *where* an answer lives, and only pulls full notes or exact past messages when needed.
+- **One controller for all writes** — Background workers never edit stored memory directly. They suggest updates, and a single controller checks every change, links it back to the original message, and replaces outdated facts cleanly without losing history.
+- **Understanding separated from raw logs** — Recording what happened is different from understanding a person. Patterns, goals, and preferences are checked against real history and stored apart from raw chat logs.
 
 ## Architecture
 
-### Dual-Intelligence Loop
+### Two Loops Working Together
 
-Foreground inference receives a strictly bounded per-turn workspace. In parallel, completed interactions pass through an asynchronous background pipeline that extracts experiences, updates metadata, reconciles timelines, and refines personal understanding.
+When you send a message or finish speaking, only a small, focused slice of memory is built for the reply. At the same time, background workers process what was just said and organize it for later.
 
 ```text
-Turn Input (Text / Voice / Listen)
+What you say (Text / Voice / Audio)
   │
-  ├─────────────────────────────────────────────┐
-  ▼                                             ▼
-Working Memory Workspace (L3)           Background Workforce
-  │  Core · Manifest · Session · Recall         │  Memory Workers · PUE Evaluators
-  ▼                                             ▼
-Inference Context (L4)                  Single-Writer Controller
-  │  Token-budgeted turn payload                │  Validate · Supersede · Commit
-  ▼                                             ▼
-Foreground Presence                     Persistent Store (L0 / L1 / L2)
+  ├──────────────────────────────────────────────┐
+  ▼                                              ▼
+Working Memory (L3)                      Background Workers
+  │  Core · Map · Session · Recall               │  Extract · Sort · Summarize · Audit
+  ▼                                              ▼
+Active Reply Window (L4)                 Single Memory Controller
+  │  Fits inside a strict size budget            │  Verify · Link Sources · Update
+  ▼                                              ▼
+Reply to You                             Long-Term Memory (L0 / L1 / L2)
 ```
 
-### Five-Layer Memory Hierarchy
+### Five Layers of Memory
 
-Durable memory grows across `L0–L2` independently of conversation length. On every turn, `L3` assembles a working slice from persistent state and packs `L4` within strict token discipline.
+Memory is split into five clear layers. Long-term storage (`L0–L2`) keeps growing as you talk, while active memory (`L3–L4`) stays small on every turn.
 
-| Layer | Name | Persistence | Role |
+| Layer | Name | Stored | What it does |
 | :--- | :--- | :--- | :--- |
-| **L0** | Experience Archive | Persistent | Immutable log of original messages, voice transcripts, timestamps, and attachment metadata. Never loaded wholesale; accessed only via targeted `source_refs`. |
-| **L1** | Memory Index | Persistent | Metadata envelopes carrying taxonomy, entities, topics, temporal bounds, sensitivity, relations, provenance, and independent `importance` and `confidence` scores. |
-| **L2** | Knowledge Hierarchy | Persistent | Structured episodic and semantic records alongside a multi-scale Temporal Tree (`day → week → month → year`). |
-| **L3** | Working Memory Workspace | Per-Turn | Dynamic four-part workspace: Core Memory, Navigation Manifest, Session State, and Retrieved Payload. |
-| **L4** | Inference Context | Ephemeral | Bounded turn payload combining persona instructions, recent verbatim turns, workspace slices, and generation headroom. |
+| **L0** | **Raw Archive** | Saved permanently | Keeps every original message, voice transcript, timestamp, and file note untouched. Never loaded all at once—only opened when exact wording is needed. |
+| **L1** | **Memory Index** | Saved permanently | Small index cards holding category, names, topics, dates, privacy level, importance, confidence, and links back to **L0**. |
+| **L2** | **Knowledge Store** | Saved permanently | Clean summaries of events and facts, plus a timeline grouped by **Day → Week → Month → Year**. |
+| **L3** | **Working Memory** | Built per turn | Collects four slices for the current turn: Core Memory, Memory Map, Session State, and Recalled Notes. |
+| **L4** | **Reply Window** | Temporary | The final, size-limited package used to answer—instructions, recent messages, and active **L3** slices. |
 
-### Orthogonal Semantic & Temporal Axes
+### Organized by Both Topic and Time
 
-Subject matter and chronology are indexed independently so recurring themes and time-bounded recall reinforce one another without hierarchy lock-in:
+Memory is tracked along two separate axes so looking something up by subject never gets tangled with looking it up by date:
 
-- **Controlled Semantic Taxonomy** — Nine fixed categories (`identity`, `preferences`, `goals`, `projects`, `relationships`, `knowledge`, `events_decisions`, `insights`, `open_loops`), while normalized entities, topics, and typed graph relations (`belongs_to`, `relates_to`, `caused_by`, `supersedes`, `contradicts`, `supports`) expand underneath.
-- **Anti-Drift Temporal Tree** — Aggregates digests across `day`, `week`, `month`, and `year` nodes. Higher-level consolidation reconciles child summaries directly against pivotal underlying episodes (`evidence_refs`) rather than compressing summaries alone.
+- **Nine Fixed Categories** — Every record sits in one of nine buckets: Identity, Preferences, Goals, Projects, Relationships, Knowledge, Events & Decisions, Insights, or Open Loops. Names, topics, and links between related memories grow underneath.
+- **Day → Week → Month → Year Timeline** — Time summaries roll up step by step from days to years. When building broader summaries, MIRUO checks back against key original episodes so details do not drift over time.
 
-### Working Memory & Token Discipline
+### Working Memory & Budget Control
 
-A large context window is treated as an upper limit, not space to fill. Standard turns target `25,000–40,000` tokens (`~36,000` nominal allocation) inside a `185,000`-token ceiling:
+A large window is treated as a safety cap, not space to fill. Normal turns aim for `25,000–40,000` tokens (`~36,000` typical) inside a hard `185,000`-token ceiling:
 
-| Segment | Target Budget | Purpose |
+| Part | Target Size | What goes inside |
 | :--- | :---: | :--- |
-| Persona & Channel Rules | `~3,000` | Conversational baseline and modality bounds |
-| **A.** Core Memory | `~3,000` | Stable profile summary, active goals, projects, relationships, priority loops |
-| **B.** Navigation Manifest | `~2,000` | Metadata-only map of category counts, active entities, and temporal coverage |
-| **C.** Session State | `~2,000` | Active topic, user intent, in-session decisions, and short-term references |
-| Recent Verbatim Tail | `~8,000` | Immediate conversational continuity |
-| **D.** Retrieved Payload | `~10,000` | Ranked `L2` records and escalated `L0` evidence (expands up to `48,000` for deep recall) |
-| Output Reservation | `~8,000` | Headroom reserved for response generation |
+| Instructions | `~3,000` | Personality and rules for text or voice |
+| **A.** Core Memory | `~3,000` | Key facts about you, active goals, current projects, close relationships, and open tasks |
+| **B.** Memory Map | `~2,000` | Counts and pointers showing *where* memories exist without loading their full text |
+| **C.** Session State | `~2,000` | What this conversation is about right now, recent decisions, and open questions |
+| Recent Messages | `~8,000` | The latest back-and-forth messages word for word |
+| **D.** Recalled Notes | `~10,000` | Relevant **L2** summaries and exact **L0** quotes (expands up to `48,000` for deep searches) |
+| Reply Room | `~8,000` | Space kept free for writing the answer |
 
-### Metadata-First Retrieval
+### How Search Works
 
-Memory lookup follows a staged pipeline rather than flat similarity matching:
+Instead of running one blunt search over old chats, each turn moves through four steps:
 
-1. **Query Understanding** — Classifies intent, entities, topics, and implied time windows across six query profiles (`historical`, `preference`, `project_decision`, `open_loop_check`, `casual_banter`, `general`).
-2. **Hard Filtering** — Enforces sensitivity bounds, active lifecycle status, retention rules, and temporal windows before scoring begins.
-3. **Index Navigation & Evidence Escalation** — Scans `L1` envelopes first, fetches targeted `L2` digests, and escalates to verbatim `L0` records only when exact wording or verification is required.
-4. **Adaptive Multi-Factor Scoring** — Ranks candidates across relevance, temporal alignment, importance, confidence, and freshness with weights shifted by query profile, recording every selection decision in an internal retrieval trace.
+1. **Understand the question** — Spots whether you are asking about history, a preference, a project decision, an open task, or casual talk, and picks up names or dates.
+2. **Filter out what does not apply** — Drops outdated, replaced, expired, or restricted records before scoring.
+3. **Check the index, then dig deeper if needed** — Reads **L1** index cards first, loads **L2** summaries, and only pulls original **L0** messages when exact proof or wording is needed.
+4. **Score and record** — Ranks candidates by topic match, date match, importance, confidence, and freshness based on the kind of question, and logs internally why each memory was included or skipped.
 
-### Background Cognitive Workforce
+### Background Workers
 
-Seven specialized workers generate typed proposals that only the central **Memory Controller** may validate and commit:
+Seven specialized workers run quietly in the background. None of them write straight to storage—all changes go through the **Memory Controller**:
 
-| Worker | Responsibility |
+| Worker | Job |
 | :--- | :--- |
-| **Experience Extractor** | Identifies candidate facts, decisions, events, and episodes from completed turns |
-| **Taxonomy Manager** | Assigns controlled categories, subcategories, entities, and topic tags |
-| **Metadata Manager** | Updates envelopes, typed cross-record relations, and `supersedes` chains |
-| **Consolidation Manager** | Builds and reconciles `day → week → month → year` nodes against source episodes |
-| **Knowledge Synthesizer** | Distills cross-episode insights and refreshes durable Core Memory |
-| **Retriever Planner** | Plans structured queries, categories, and evidence escalation cues |
-| **Integrity Auditor** | Detects contradictions, duplicates, stale open loops, and broken references |
+| **Experience Extractor** | Pulls facts, decisions, events, and episodes out of new messages |
+| **Taxonomy Manager** | Places each memory into one of the 9 categories with clean name and topic tags |
+| **Metadata Manager** | Updates links between memories and connects newer facts to older ones they replace |
+| **Consolidation Manager** | Rolls daily notes up into weekly, monthly, and yearly summaries checked against real events |
+| **Knowledge Synthesizer** | Spots patterns across episodes and keeps Core Memory up to date |
+| **Retriever Planner** | Turns your question into a focused search plan across categories, names, and dates |
+| **Integrity Auditor** | Catches contradictions, duplicates, forgotten tasks, and broken links |
 
-### Personal Understanding Engine
+### Personal Understanding
 
-Layered alongside episodic memory, the Personal Understanding Engine maintains a structured model of the individual across seven dimensions (`identity`, `behavioral_patterns`, `goals_motivations`, `preferences`, `relationships`, `life_context`, `self_reflection`) without duplicating raw `L0` archives.
+Alongside raw events, a separate Personal Understanding system maintains a grounded view of the user across seven areas: Identity, Behavioral Patterns, Goals & Motivations, Preferences, Relationships, Life Context, and Self-Reflection.
 
-Each assertion separates epistemic origin (`explicit`, `inferred`, `user_confirmed`, `user_corrected`) from lifecycle status (`candidate`, `active`, `uncertain`, `superseded`, `rejected`, `expired`). Candidate interpretations are weighed against supporting and contradicting historical evidence (`supported`, `partially_supported`, `contradicted`, `refined`, `duplicate`, `insufficient_evidence`) before a single-writer profile manager commits revisions.
+It separates what was stated directly from what was inferred or later corrected, and tracks whether each point is active, uncertain, outdated, or replaced. Before anything enters the active profile, it is checked against past history for supporting or conflicting evidence.
 
-### Spoken Audio Memory
+### Recorded Audio Memory (Listen)
 
-Ambient and long-form listening (`meeting`, `lecture`, `conversation`, `other`) separates recording preservation from incremental processing across five levels:
+Long audio sessions—meetings, lectures, or live conversations—move through five separate steps so an error during transcription or summarizing never loses the original recording:
 
 ```text
-Audio Segments ─▶ Transcript Passages ─▶ Contextual Chunks ─▶ Structured Chunk Memory ─▶ Session Memory
+Audio Segments ─▶ Full Transcript ─▶ Topic Chunks ─▶ Chunk Notes ─▶ Session Summary
 ```
 
-Captured audio remains isolated from transcription or structuring failures, allowing completed sessions to re-enter the same metadata-first retrieval loop as written conversation.
+Original recordings remain stored safely on their own, while completed sessions feed into the same search system as text and voice conversations.
