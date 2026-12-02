@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import {
   buildTelegramCaptionMeta,
   decodeSnapshotBuffer,
+  DEFAULT_TELEGRAM_DB_PEER,
   encodeSnapshotBuffer,
+  getTelegramDbCredentials,
   parseTelegramCaptionMeta,
+  parseTelegramPeerTarget,
   sanitizeTelegramError,
   TelegramCloudDatabase,
   type TelegramStorageListing,
   type TelegramStorageTransport,
 } from './telegramDb.js';
+import { utils } from 'telegram';
 import { createEmptyCloudSnapshot } from '../utils/cloudSyncModel.js';
 
 function createMockTransport() {
@@ -219,5 +223,37 @@ test('sanitizeTelegramError never leaks credentials and translates known Telegra
     else process.env.TELEGRAM_API_HASH = prevHash;
     if (prevId === undefined) delete process.env.TELEGRAM_API_ID;
     else process.env.TELEGRAM_API_ID = prevId;
+  }
+});
+
+test('permanent storage channel defaults to -1004327844302 and parses to PeerChannel ID', () => {
+  assert.equal(DEFAULT_TELEGRAM_DB_PEER, '-1004327844302');
+
+  const parsed = parseTelegramPeerTarget(DEFAULT_TELEGRAM_DB_PEER);
+  assert.notEqual(typeof parsed, 'string');
+  assert.equal(utils.getPeerId(utils.getPeer(parsed as never)), '-1004327844302');
+  assert.equal(parseTelegramPeerTarget('me'), 'me');
+
+  const prevSession = process.env.TELEGRAM_SESSION;
+  const prevHash = process.env.TELEGRAM_API_HASH;
+  const prevId = process.env.TELEGRAM_API_ID;
+  const prevPeer = process.env.TELEGRAM_DB_PEER;
+  process.env.TELEGRAM_API_ID = '123456';
+  process.env.TELEGRAM_API_HASH = 'hash';
+  process.env.TELEGRAM_SESSION = 'sess';
+  delete process.env.TELEGRAM_DB_PEER;
+
+  try {
+    const creds = getTelegramDbCredentials();
+    assert.equal(creds?.peer, '-1004327844302');
+  } finally {
+    if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
+    else process.env.TELEGRAM_SESSION = prevSession;
+    if (prevHash === undefined) delete process.env.TELEGRAM_API_HASH;
+    else process.env.TELEGRAM_API_HASH = prevHash;
+    if (prevId === undefined) delete process.env.TELEGRAM_API_ID;
+    else process.env.TELEGRAM_API_ID = prevId;
+    if (prevPeer === undefined) delete process.env.TELEGRAM_DB_PEER;
+    else process.env.TELEGRAM_DB_PEER = prevPeer;
   }
 });

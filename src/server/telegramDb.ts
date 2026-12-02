@@ -1,5 +1,6 @@
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { Api, Logger, TelegramClient } from 'telegram';
+import { Api, Logger, TelegramClient, utils } from 'telegram';
+import type { EntityLike } from 'telegram/define.js';
 import { LogLevel } from 'telegram/extensions/Logger.js';
 import { StringSession } from 'telegram/sessions/index.js';
 import { CustomFile } from 'telegram/client/uploads.js';
@@ -12,6 +13,7 @@ import {
 } from '../utils/cloudSyncModel.js';
 
 export const TELEGRAM_DB_TAG = '#MIRUO_DB_V1';
+export const DEFAULT_TELEGRAM_DB_PEER = '-1004327844302';
 export const TELEGRAM_DB_FILENAME_JSON = 'miruo-cloud-db-v1.json';
 export const TELEGRAM_DB_FILENAME_GZIP = 'miruo-cloud-db-v1.json.gz';
 const GZIP_THRESHOLD_BYTES = 32_768;
@@ -53,11 +55,26 @@ export interface TelegramStorageTransport {
   verifyConnection(): Promise<boolean>;
 }
 
+export function parseTelegramPeerTarget(raw: string): EntityLike {
+  const trimmed = raw.trim() || DEFAULT_TELEGRAM_DB_PEER;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'me' || lower === 'self' || lower === 'this') {
+    return 'me';
+  }
+  if (/^-?\d+$/.test(trimmed)) {
+    const parsed = utils.parseID(trimmed);
+    if (parsed !== undefined) {
+      return parsed;
+    }
+  }
+  return trimmed;
+}
+
 export function getTelegramDbCredentials(): TelegramDbCredentials | null {
   const apiIdRaw = process.env.TELEGRAM_API_ID?.trim() ?? '';
   const apiHash = process.env.TELEGRAM_API_HASH?.trim() ?? '';
   const session = process.env.TELEGRAM_SESSION?.trim() ?? '';
-  const peer = process.env.TELEGRAM_DB_PEER?.trim() || 'me';
+  const peer = process.env.TELEGRAM_DB_PEER?.trim() || DEFAULT_TELEGRAM_DB_PEER;
 
   if (!apiIdRaw || !apiHash || !session) {
     return null;
@@ -182,10 +199,59 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 class GramJsTelegramTransport implements TelegramStorageTransport {
   private readonly creds: TelegramDbCredentials;
   private warmClient: TelegramClient | null = null;
+  private cachedInputPeer: EntityLike | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(creds: TelegramDbCredentials) {
     this.creds = creds;
+  }
+
+  private async resolveTargetPeer(client: TelegramClient): Promise<EntityLike> {
+    if (this.cachedInputPeer) {
+      return this.cachedInputPeer;
+    }
+
+    const rawPeer = this.creds.peer.trim() || DEFAULT_TELEGRAM_DB_PEER;
+    const parsedTarget = parseTelegramPeerTarget(rawPeer);
+
+    if (parsedTarget === 'me') {
+      this.cachedInputPeer = 'me';
+      return 'me';
+    }
+
+    try {
+      const resolved = await client.getInputEntity(parsedTarget);
+      this.cachedInputPeer = resolved;
+      return resolved;
+    } catch {
+      // Cold-start StringSession has no cached accessHash for private channels/groups;
+      // load dialogs so GramJS receives the channel/chat accessHash from Telegram.
+    }
+
+    const dialogs = await client.getDialogs({ limit: 150 });
+    const strippedChannelId = rawPeer.startsWith('-100') ? rawPeer.slice(4) : '';
+    for (const dialog of dialogs) {
+      if (!dialog.entity) continue;
+      const peerId = utils.getPeerId(dialog.entity);
+      const dialogId = dialog.id?.toString();
+      const entityId =
+        'id' in dialog.entity && dialog.entity.id !== undefined
+          ? dialog.entity.id.toString()
+          : '';
+      if (
+        peerId === rawPeer ||
+        dialogId === rawPeer ||
+        (strippedChannelId && entityId === strippedChannelId)
+      ) {
+        const inputPeer = utils.getInputPeer(dialog.entity);
+        this.cachedInputPeer = inputPeer;
+        return inputPeer;
+      }
+    }
+
+    const fallback = await client.getInputEntity(parsedTarget);
+    this.cachedInputPeer = fallback;
+    return fallback;
   }
 
   private clearIdleTimer(): void {
@@ -200,6 +266,7 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     this.idleTimer = setTimeout(() => {
       const client = this.warmClient;
       this.warmClient = null;
+      this.cachedInputPeer = null;
       if (client) {
         void client.destroy().catch(() => {});
       }
@@ -254,11 +321,13 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     } catch (err) {
       if (ownsClient || isServerless || this.warmClient === client) {
         this.warmClient = null;
+        this.cachedInputPeer = null;
         await client.destroy().catch(() => {});
       }
       throw err;
     } finally {
       if (isServerless) {
+        this.cachedInputPeer = null;
         await client.destroy().catch(() => {});
       } else if (this.warmClient === client) {
         this.scheduleIdleTeardown();
@@ -267,12 +336,18 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
   }
 
   public async verifyConnection(): Promise<boolean> {
-    return this.withClient(async (client) => client.checkAuthorization());
+    return this.withClient(async (client) => {
+      const authorized = await client.checkAuthorization();
+      if (!authorized) return false;
+      await this.resolveTargetPeer(client);
+      return true;
+    });
   }
 
   public async fetchLatestRecord(): Promise<TelegramStorageListing> {
     return this.withClient(async (client) => {
-      const searched = await client.getMessages(this.creds.peer, {
+      const targetPeer = await this.resolveTargetPeer(client);
+      const searched = await client.getMessages(targetPeer, {
         search: TELEGRAM_DB_TAG,
         limit: 10,
       });
@@ -285,7 +360,7 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       }
 
       if (candidates.size === 0) {
-        const recent = await client.getMessages(this.creds.peer, { limit: 20 });
+        const recent = await client.getMessages(targetPeer, { limit: 20 });
         for (const msg of recent) {
           if (msg && typeof msg.id === 'number') {
             candidates.set(msg.id, msg);
@@ -344,8 +419,9 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     caption: string;
   }): Promise<{ messageId: number }> {
     return this.withClient(async (client) => {
+      const targetPeer = await this.resolveTargetPeer(client);
       const file = new CustomFile(params.fileName, params.payload.byteLength, '', params.payload);
-      const sent = await client.sendFile(this.creds.peer, {
+      const sent = await client.sendFile(targetPeer, {
         file,
         forceDocument: true,
         caption: params.caption,
@@ -362,7 +438,8 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
   public async deleteMessages(messageIds: number[]): Promise<void> {
     if (messageIds.length === 0) return;
     await this.withClient(async (client) => {
-      await client.deleteMessages(this.creds.peer, messageIds, { revoke: true });
+      const targetPeer = await this.resolveTargetPeer(client);
+      await client.deleteMessages(targetPeer, messageIds, { revoke: true });
     });
   }
 }

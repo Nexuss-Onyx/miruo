@@ -150,3 +150,108 @@ test('CloudSyncController suppresses toast if verification passes and emits at m
     controller.dispose();
   });
 });
+
+test('CloudSyncController immediately pushes pre-existing localStorage data on boot when cloud is empty', async () => {
+  await withMockWindow(async (storage) => {
+    storage.setItem(
+      'miruo_stream_v1',
+      JSON.stringify([
+        { id: 'local_1', role: 'user', content: 'Previous local conversation', createdAt: 1000 },
+      ]),
+    );
+
+    let postCount = 0;
+    let pushedBody: { snapshot?: { sections?: { stream?: { messages?: Array<{ id: string }> } } } } = {};
+
+    const controller = new CloudSyncController({
+      retryDelaysMs: [0],
+      fetchImpl: async (_input, init) => {
+        if (init?.method === 'POST') {
+          postCount += 1;
+          pushedBody = JSON.parse(String(init.body || '{}')) as typeof pushedBody;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              configured: true,
+              status: 'synced',
+              snapshot: pushedBody.snapshot,
+              hash: 'abc',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, configured: true, snapshot: null }), {
+          status: 200,
+        });
+      },
+    });
+
+    await Promise.race([
+      controller.hydrateFromCloud(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('hydrateFromCloud timed out')), 1000)),
+    ]);
+
+    assert.equal(postCount, 1);
+    assert.equal(pushedBody.snapshot?.sections?.stream?.messages?.[0]?.id, 'local_1');
+    controller.dispose();
+  });
+});
+
+test('CloudSyncController merges and pushes when localStorage has turns newer than cloud snapshot', async () => {
+  await withMockWindow(async (storage) => {
+    storage.setItem(
+      'miruo_stream_v1',
+      JSON.stringify([
+        { id: 'm1', role: 'user', content: 'first', createdAt: 100 },
+        { id: 'm2', role: 'assistant', content: 'second', createdAt: 200 },
+      ]),
+    );
+
+    const remote = createEmptyCloudSnapshot(100);
+    remote.sections.stream.updatedAt = 100;
+    remote.sections.stream.messages.push({
+      id: 'm1',
+      role: 'user',
+      content: 'first',
+      createdAt: 100,
+    });
+
+    let postCount = 0;
+    let pushedIds: string[] = [];
+
+    const controller = new CloudSyncController({
+      retryDelaysMs: [0],
+      fetchImpl: async (_input, init) => {
+        if (init?.method === 'POST') {
+          postCount += 1;
+          const body = JSON.parse(String(init.body || '{}')) as {
+            snapshot?: { sections?: { stream?: { messages?: Array<{ id: string }> } } };
+          };
+          pushedIds = (body.snapshot?.sections?.stream?.messages ?? []).map((m) => m.id);
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              configured: true,
+              status: 'synced',
+              snapshot: body.snapshot,
+              hash: 'merged',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, configured: true, snapshot: remote }), {
+          status: 200,
+        });
+      },
+    });
+
+    await Promise.race([
+      controller.hydrateFromCloud(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('hydrateFromCloud timed out')), 1000)),
+    ]);
+
+    assert.equal(postCount, 1);
+    assert.deepEqual(pushedIds, ['m1', 'm2']);
+    controller.dispose();
+  });
+});

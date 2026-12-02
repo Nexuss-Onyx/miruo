@@ -413,7 +413,7 @@ export class CloudSyncController {
       if (!remote) {
         if (hasMeaningfulCloudState(local)) {
           this.isDirty = true;
-          await this.pushNow();
+          await this.executePushInternal();
         }
         return;
       }
@@ -438,7 +438,7 @@ export class CloudSyncController {
 
       if (mergedHash !== remoteHash) {
         this.isDirty = true;
-        await this.pushNow();
+        await this.executePushInternal();
       } else {
         const meta = readCloudSyncMeta();
         meta.lastSyncedHash = mergedHash;
@@ -489,75 +489,83 @@ export class CloudSyncController {
       return;
     }
 
-    const run = async () => {
-      const latestLocal = readLocalCloudSnapshot();
-      const latestCompact = compactCloudSnapshotForTransport(latestLocal);
-      const latestHash = latestCompact.hash || computeCloudSnapshotHash(latestCompact);
-      const currentMeta = readCloudSyncMeta();
-
-      if (
-        !this.isDirty &&
-        currentMeta.lastSyncedHash &&
-        currentMeta.lastSyncedHash === latestHash
-      ) {
-        return;
-      }
-
-      const pushResult = await this.runWithRetries<PushApiResponse>(async () => {
-        const res = await this.fetchImpl('/api/cloud-sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ snapshot: latestCompact }),
-        });
-        const body = (await res.json().catch(() => ({}))) as PushApiResponse;
-        if (!res.ok) {
-          throw new Error(body.error || `HTTP ${res.status}`);
-        }
-        return body;
-      });
-
-      if (!pushResult) {
-        return;
-      }
-
-      if (pushResult.configured === false) {
-        this.isConfigured = false;
-        return;
-      }
-
-      this.isConfigured = true;
-      this.clearFailureState();
-      this.isDirty = false;
-
-      const returnedSnapshot = sanitizeCloudSnapshot(pushResult.snapshot);
-      if (returnedSnapshot) {
-        const freshLocal = readLocalCloudSnapshot();
-        const freshLocalHash = freshLocal.hash || computeCloudSnapshotHash(freshLocal);
-        const returnedHash =
-          returnedSnapshot.hash || computeCloudSnapshotHash(returnedSnapshot);
-        if (returnedHash !== freshLocalHash) {
-          const merged = mergeCloudSnapshots(freshLocal, returnedSnapshot);
-          const update = applyCloudSnapshotToLocalStorage(merged, freshLocal);
-          if (
-            update.messages !== undefined ||
-            update.themeOverride !== undefined ||
-            update.enabledConnectors !== undefined ||
-            update.recentConnectors !== undefined ||
-            update.userId !== undefined
-          ) {
-            this.onHydrate?.(update);
-          }
-        }
-      }
-
-      const updatedMeta = readCloudSyncMeta();
-      updatedMeta.lastSyncedHash = pushResult.hash || latestHash;
-      updatedMeta.lastSyncedAt = Date.now();
-      writeCloudSyncMeta(updatedMeta);
-    };
-
+    const run = () => this.executePushInternal();
     this.inFlight = (this.inFlight ?? Promise.resolve()).then(run, run);
     await this.inFlight;
+  }
+
+  private async executePushInternal(): Promise<void> {
+    if (this.disposed || this.isConfigured === false) return;
+
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+
+    const latestLocal = readLocalCloudSnapshot();
+    const latestCompact = compactCloudSnapshotForTransport(latestLocal);
+    const latestHash = latestCompact.hash || computeCloudSnapshotHash(latestCompact);
+    const currentMeta = readCloudSyncMeta();
+
+    if (
+      !this.isDirty &&
+      currentMeta.lastSyncedHash &&
+      currentMeta.lastSyncedHash === latestHash
+    ) {
+      return;
+    }
+
+    const pushResult = await this.runWithRetries<PushApiResponse>(async () => {
+      const res = await this.fetchImpl('/api/cloud-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ snapshot: latestCompact }),
+      });
+      const body = (await res.json().catch(() => ({}))) as PushApiResponse;
+      if (!res.ok) {
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+      return body;
+    });
+
+    if (!pushResult) {
+      return;
+    }
+
+    if (pushResult.configured === false) {
+      this.isConfigured = false;
+      return;
+    }
+
+    this.isConfigured = true;
+    this.clearFailureState();
+    this.isDirty = false;
+
+    const returnedSnapshot = sanitizeCloudSnapshot(pushResult.snapshot);
+    if (returnedSnapshot) {
+      const freshLocal = readLocalCloudSnapshot();
+      const freshLocalHash = freshLocal.hash || computeCloudSnapshotHash(freshLocal);
+      const returnedHash =
+        returnedSnapshot.hash || computeCloudSnapshotHash(returnedSnapshot);
+      if (returnedHash !== freshLocalHash) {
+        const merged = mergeCloudSnapshots(freshLocal, returnedSnapshot);
+        const update = applyCloudSnapshotToLocalStorage(merged, freshLocal);
+        if (
+          update.messages !== undefined ||
+          update.themeOverride !== undefined ||
+          update.enabledConnectors !== undefined ||
+          update.recentConnectors !== undefined ||
+          update.userId !== undefined
+        ) {
+          this.onHydrate?.(update);
+        }
+      }
+    }
+
+    const updatedMeta = readCloudSyncMeta();
+    updatedMeta.lastSyncedHash = pushResult.hash || latestHash;
+    updatedMeta.lastSyncedAt = Date.now();
+    writeCloudSyncMeta(updatedMeta);
   }
 
   public dispose(): void {
