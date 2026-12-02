@@ -27,6 +27,7 @@ import {
   getMiruoCloudSyncState,
   getMiruoHealthPayload,
   globalLiveRouter,
+  handleTelegramAssistantRequest,
   loadMiruoPersonaPrompt,
   requireMiruoApiKey,
   syncMiruoCloudState,
@@ -55,6 +56,7 @@ import {
   normalizeUserId,
   resolveCallbackOrigin,
 } from './src/server/composioServer.js';
+import { globalTelegramWingman } from './src/server/telegramAssistant.js';
 import {
   getCalendarDayKeyInTimeZone,
   prepareServerTurnContext,
@@ -296,6 +298,57 @@ async function createServer() {
       } else {
         const message =
           err instanceof Error ? err.message : 'Unable to sync local state to cloud.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
+  app.get('/api/telegram-assistant', async (req, res) => {
+    try {
+      const query: Record<string, string | undefined> = {};
+      for (const [key, val] of Object.entries(req.query)) {
+        if (typeof val === 'string') {
+          query[key] = val;
+        }
+      }
+      const result = await handleTelegramAssistantRequest({
+        method: 'GET',
+        query,
+        authHeader: typeof req.headers.authorization === 'string' ? req.headers.authorization : null,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message, ...(err.details ?? {}) });
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Unable to reach Telegram Wingman.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
+  app.post('/api/telegram-assistant', async (req, res) => {
+    try {
+      const query: Record<string, string | undefined> = {};
+      for (const [key, val] of Object.entries(req.query)) {
+        if (typeof val === 'string') {
+          query[key] = val;
+        }
+      }
+      const result = await handleTelegramAssistantRequest({
+        method: 'POST',
+        query,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        authHeader: typeof req.headers.authorization === 'string' ? req.headers.authorization : null,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message, ...(err.details ?? {}) });
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Unable to process Telegram Wingman request.';
         res.status(502).json({ error: message });
       }
     }
@@ -1237,7 +1290,14 @@ async function createServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`MIRUO server listening on http://localhost:${PORT}`);
+    void globalTelegramWingman.bootstrapNodeDaemon().catch(() => {});
   });
+
+  const stopDaemonOnSignal = () => {
+    void globalTelegramWingman.stopNodeDaemon();
+  };
+  process.once('SIGINT', stopDaemonOnSignal);
+  process.once('SIGTERM', stopDaemonOnSignal);
 }
 
 createServer().catch((err) => {

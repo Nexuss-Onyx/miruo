@@ -43,11 +43,17 @@ import {
   globalTelegramDb,
   isTelegramDbConfigured,
 } from './telegramDb.js';
+import { globalTelegramWingman } from './telegramAssistant.js';
 import {
   sanitizeCloudSnapshot,
   type MiruoCloudSnapshot,
   type TelegramDiagnosisReport,
 } from '../utils/cloudSyncModel.js';
+import {
+  normalizeWingmanMode,
+  sanitizeTelegramWingmanConfig,
+  type TelegramWingmanConfig,
+} from '../utils/telegramWingmanConfig.js';
 
 export interface IncomingAttachment {
   mimeType: string;
@@ -643,8 +649,10 @@ export async function createChatSseStream(
     ? `${loadMiruoPersonaPrompt()}\n\n${connectorSection}`
     : loadMiruoPersonaPrompt();
 
+  const normalizedBodyUserId = normalizeUserId(body.userId);
   const { sessionId, packed, pueSnapshot, pueProfileDeleted, listenCitations } = await prepareServerTurnContext({
     sessionId: body.sessionId,
+    ...(normalizedBodyUserId ? { userId: normalizedBodyUserId } : {}),
     channelMode: 'chat',
     baseSystemInstruction: basePersona,
     messages,
@@ -1745,6 +1753,14 @@ export async function getMiruoCloudSyncState(options?: {
       };
     }
     const pulled = await globalTelegramDb.pullSnapshot();
+    if (pulled.snapshot) {
+      globalTelegramWingman.hydrateCloudSnapshot(pulled.snapshot);
+    }
+    if (pulled.snapshot?.sections?.telegramWingman?.config) {
+      globalTelegramWingman.setConfig(pulled.snapshot.sections.telegramWingman.config, {
+        fromCloudSnapshotUpdatedAt: pulled.snapshot.sections.telegramWingman.updatedAt,
+      });
+    }
     return {
       ok: true,
       configured: pulled.configured,
@@ -1780,6 +1796,13 @@ export async function syncMiruoCloudState(body: CloudSyncRequestBody | unknown =
     throw new ApiHttpError(400, 'A valid cloud sync snapshot is required.');
   }
 
+  globalTelegramWingman.hydrateCloudSnapshot(sanitized);
+  if (sanitized.sections.telegramWingman?.config) {
+    globalTelegramWingman.setConfig(sanitized.sections.telegramWingman.config, {
+      fromCloudSnapshotUpdatedAt: sanitized.sections.telegramWingman.updatedAt,
+    });
+  }
+
   if (!isTelegramDbConfigured()) {
     return {
       ok: true,
@@ -1793,6 +1816,12 @@ export async function syncMiruoCloudState(body: CloudSyncRequestBody | unknown =
 
   try {
     const pushed = await globalTelegramDb.pushSnapshot(sanitized);
+    globalTelegramWingman.hydrateCloudSnapshot(pushed.snapshot);
+    if (pushed.snapshot.sections.telegramWingman?.config) {
+      globalTelegramWingman.setConfig(pushed.snapshot.sections.telegramWingman.config, {
+        fromCloudSnapshotUpdatedAt: pushed.snapshot.sections.telegramWingman.updatedAt,
+      });
+    }
     return {
       ok: true,
       configured: pushed.configured,
@@ -1829,6 +1858,228 @@ export async function applyMiruoPueCorrection(body: PueCorrectionRequestBody = {
       throw new ApiHttpError(err.statusCode, err.message);
     }
     throw err;
+  }
+}
+
+export interface TelegramAssistantRequestInput {
+  method: 'GET' | 'POST';
+  query?: Record<string, string | undefined>;
+  body?: Record<string, unknown>;
+  authHeader?: string | null;
+}
+
+function parsePeerIdParam(raw: unknown): string {
+  const peerId = typeof raw === 'string' ? raw.trim() : '';
+  if (!peerId || peerId.length > 140) {
+    throw new ApiHttpError(400, 'A valid Telegram peerId is required.');
+  }
+  return peerId;
+}
+
+function parseMessageIdParam(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new ApiHttpError(400, 'A valid positive targetMessageId is required.');
+  }
+  return n;
+}
+
+function parseLimitParam(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number.parseInt(raw, 10) : Number.NaN;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(n)));
+}
+
+function rethrowTelegramAssistantError(err: unknown): never {
+  if (err instanceof ApiHttpError) throw err;
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    rawMessage.includes('comment section') ||
+    rawMessage.includes('Comment section') ||
+    rawMessage.includes('Blocked direct send')
+  ) {
+    throw new ApiHttpError(409, rawMessage);
+  }
+  const info = classifyTelegramError(err);
+  throw new ApiHttpError(502, info.message || rawMessage || 'Telegram request failed.', {
+    errorCode: info.errorCode,
+    rpcCode: info.rpcCode,
+    recommendation: info.recommendation,
+  });
+}
+
+async function resolveEffectiveWingmanConfig(rawConfig?: unknown): Promise<TelegramWingmanConfig> {
+  if (rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig)) {
+    return globalTelegramWingman.setConfig(rawConfig);
+  }
+  // On serverless cold starts, hydrate synced targets/rules from Telegram DB if available
+  const current = globalTelegramWingman.getConfig();
+  if (
+    isTelegramDbConfigured() &&
+    !current.enabled &&
+    current.lovelyTargets.length === 0 &&
+    current.againstTargets.length === 0
+  ) {
+    try {
+      const pulled = await globalTelegramDb.pullSnapshot();
+      if (pulled.snapshot) {
+        globalTelegramWingman.hydrateCloudSnapshot(pulled.snapshot);
+      }
+      if (pulled.snapshot?.sections?.telegramWingman?.config) {
+        return globalTelegramWingman.setConfig(pulled.snapshot.sections.telegramWingman.config, {
+          fromCloudSnapshotUpdatedAt: pulled.snapshot.sections.telegramWingman.updatedAt,
+        });
+      }
+    } catch {
+      // Non-fatal: continue with current config
+    }
+  }
+  return sanitizeTelegramWingmanConfig(current);
+}
+
+export async function handleTelegramAssistantRequest(
+  input: TelegramAssistantRequestInput,
+): Promise<Record<string, unknown>> {
+  const query = input.query ?? {};
+  const body = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? input.body : {};
+  const action =
+    (typeof body.action === 'string' ? body.action.trim() : '') ||
+    (typeof query.action === 'string' ? query.action.trim() : '') ||
+    (input.method === 'GET' ? 'status' : '');
+
+  try {
+    if (input.method === 'GET') {
+      if (action === 'status' || !action) {
+        const status = await globalTelegramWingman.getStatus();
+        return { ok: true, ...status };
+      }
+      if (action === 'dialogs') {
+        const limit = parseLimitParam(query.limit, 35, 5, 80);
+        const dialogs = await globalTelegramWingman.listDialogs(limit);
+        return { ok: true, dialogs };
+      }
+      if (action === 'messages') {
+        const peerId = parsePeerIdParam(query.peerId);
+        const limit = parseLimitParam(query.limit, 30, 5, 60);
+        const data = await globalTelegramWingman.getDialogMessages(peerId, limit);
+        return { ok: true, ...data };
+      }
+      if (action === 'poll_cues') {
+        const cronSecret = process.env.CRON_SECRET?.trim();
+        if (cronSecret && input.authHeader !== `Bearer ${cronSecret}`) {
+          throw new ApiHttpError(401, 'Unauthorized cue polling request.');
+        }
+        const config = await resolveEffectiveWingmanConfig();
+        const result = await globalTelegramWingman.pollAndProcessCues(config);
+        return { ok: true, ...result };
+      }
+      throw new ApiHttpError(400, `Unsupported GET action "${action}".`);
+    }
+
+    switch (action) {
+      case 'status': {
+        const status = await globalTelegramWingman.getStatus();
+        return { ok: true, ...status };
+      }
+
+      case 'set_config': {
+        const config = globalTelegramWingman.setConfig(body.config ?? body);
+        let daemonRunning = false;
+        if (config.enabled) {
+          const started = await globalTelegramWingman.startNodeDaemon(config).catch(() => ({
+            running: false,
+          }));
+          daemonRunning = started.running;
+        } else {
+          await globalTelegramWingman.stopNodeDaemon().catch(() => {});
+        }
+        return { ok: true, config, daemonRunning };
+      }
+
+      case 'list_dialogs': {
+        const limit = parseLimitParam(body.limit, 35, 5, 80);
+        const dialogs = await globalTelegramWingman.listDialogs(limit);
+        return { ok: true, dialogs };
+      }
+
+      case 'get_messages': {
+        const peerId = parsePeerIdParam(body.peerId);
+        const limit = parseLimitParam(body.limit, 30, 5, 60);
+        const data = await globalTelegramWingman.getDialogMessages(peerId, limit);
+        return { ok: true, ...data };
+      }
+
+      case 'inspect_thread': {
+        const peerId = parsePeerIdParam(body.peerId);
+        const targetMessageId = parseMessageIdParam(body.targetMessageId);
+        const config = await resolveEffectiveWingmanConfig(body.config);
+        const inspection = await globalTelegramWingman.inspectThread({
+          peerId,
+          targetMessageId,
+          config,
+        });
+        return { ok: true, inspection };
+      }
+
+      case 'generate_reply': {
+        const peerId = parsePeerIdParam(body.peerId);
+        const targetMessageId = parseMessageIdParam(body.targetMessageId);
+        const cueText = typeof body.cueText === 'string' ? body.cueText.trim().slice(0, 800) : '';
+        const modeOverride = body.modeOverride ? normalizeWingmanMode(body.modeOverride) : undefined;
+        const config = await resolveEffectiveWingmanConfig(body.config);
+        const generated = await globalTelegramWingman.generateDraftReply({
+          peerId,
+          targetMessageId,
+          cueText,
+          modeOverride,
+          config,
+        });
+        return { ok: true, ...generated };
+      }
+
+      case 'send_reply': {
+        const peerId = parsePeerIdParam(body.peerId);
+        const targetMessageId = parseMessageIdParam(body.targetMessageId);
+        const replyText = typeof body.replyText === 'string' ? body.replyText.trim().slice(0, 4000) : '';
+        if (!replyText) {
+          throw new ApiHttpError(400, 'Reply text cannot be empty.');
+        }
+        const mode = body.mode ? normalizeWingmanMode(body.mode) : undefined;
+        const stealthCueMessageId =
+          typeof body.stealthCueMessageId === 'number' &&
+          Number.isInteger(body.stealthCueMessageId) &&
+          body.stealthCueMessageId > 0
+            ? body.stealthCueMessageId
+            : null;
+        const config = await resolveEffectiveWingmanConfig(body.config);
+        const result = await globalTelegramWingman.sendWingmanReply({
+          peerId,
+          targetMessageId,
+          replyText,
+          mode,
+          stealthCueMessageId,
+          config,
+        });
+        if (!result.commentsOpen) {
+          throw new ApiHttpError(
+            409,
+            result.commentsReason || 'Channel comment section is closed — reply was not sent.',
+          );
+        }
+        return { ...result };
+      }
+
+      case 'poll_cues': {
+        const config = await resolveEffectiveWingmanConfig(body.config);
+        const result = await globalTelegramWingman.pollAndProcessCues(config);
+        return { ok: true, ...result };
+      }
+
+      default:
+        throw new ApiHttpError(400, `Unsupported action "${action || 'empty'}".`);
+    }
+  } catch (err) {
+    rethrowTelegramAssistantError(err);
   }
 }
 

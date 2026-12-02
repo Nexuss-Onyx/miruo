@@ -22,6 +22,10 @@
       "destination": "/api/memory-sync?mode=cloud-sync"
     },
     {
+      "source": "/api/telegram-assistant",
+      "destination": "/api/memory-sync?mode=telegram-assistant"
+    },
+    {
       "source": "/api/version",
       "destination": "/api/health"
     },

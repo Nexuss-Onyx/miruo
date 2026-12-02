@@ -14,6 +14,11 @@ import {
   saveRecentConnectors,
 } from './connectors.js';
 import {
+  loadTelegramWingmanConfig,
+  saveTelegramWingmanConfig,
+  type TelegramWingmanConfig,
+} from './telegramWingmanConfig.js';
+import {
   applyIncomingMemorySnapshot,
   applyIncomingPueSnapshot,
   loadSavedThemeOverride,
@@ -67,6 +72,7 @@ export interface CloudSyncHydrationUpdate {
   enabledConnectors?: string[];
   recentConnectors?: string[];
   userId?: string;
+  telegramWingmanConfig?: TelegramWingmanConfig;
 }
 
 export interface CloudSyncControllerOptions {
@@ -207,6 +213,8 @@ export function readCloudSyncMeta(): MiruoCloudSyncMeta {
         preferences:
           parsed.sectionUpdatedAt?.preferences || base.sectionUpdatedAt.preferences,
         connectors: parsed.sectionUpdatedAt?.connectors || base.sectionUpdatedAt.connectors,
+        telegramWingman:
+          parsed.sectionUpdatedAt?.telegramWingman || base.sectionUpdatedAt.telegramWingman,
       },
     };
   } catch {
@@ -281,6 +289,7 @@ export function readLocalCloudSnapshot(): MiruoCloudSnapshot {
 
   const enabledConnectors = loadEnabledConnectors();
   const recentConnectors = loadRecentConnectors();
+  const telegramWingmanConfig = loadTelegramWingmanConfig();
 
   const hasMemData =
     Object.keys(memorySnapshot.experiences ?? {}).length > 0 ||
@@ -289,6 +298,12 @@ export function readLocalCloudSnapshot(): MiruoCloudSnapshot {
     Boolean(memorySnapshot.coreMemory);
   const hasPueData = Object.keys(pueSnapshot.users ?? {}).length > 0;
   const hasConnData = enabledConnectors.length > 0 || recentConnectors.length > 0;
+  const hasWingmanData =
+    telegramWingmanConfig.enabled ||
+    telegramWingmanConfig.lovelyTargets.length > 0 ||
+    telegramWingmanConfig.againstTargets.length > 0 ||
+    telegramWingmanConfig.defaultMode !== 'adaptive' ||
+    Boolean(telegramWingmanConfig.customDirective);
 
   const fallbackTs = 1;
   const sectionUpdatedAt: MiruoCloudSectionTimestamps = {
@@ -297,6 +312,7 @@ export function readLocalCloudSnapshot(): MiruoCloudSnapshot {
     pue: meta.sectionUpdatedAt.pue || (hasPueData ? fallbackTs : 0),
     preferences: meta.sectionUpdatedAt.preferences || (themeOverride !== null ? fallbackTs : 0),
     connectors: meta.sectionUpdatedAt.connectors || (hasConnData ? fallbackTs : 0),
+    telegramWingman: meta.sectionUpdatedAt.telegramWingman || (hasWingmanData ? fallbackTs : 0),
   };
 
   const updatedAt = Math.max(
@@ -305,6 +321,7 @@ export function readLocalCloudSnapshot(): MiruoCloudSnapshot {
     sectionUpdatedAt.pue,
     sectionUpdatedAt.preferences,
     sectionUpdatedAt.connectors,
+    sectionUpdatedAt.telegramWingman,
   );
 
   const snapshot: MiruoCloudSnapshot = {
@@ -333,6 +350,10 @@ export function readLocalCloudSnapshot(): MiruoCloudSnapshot {
         userId,
         enabled: enabledConnectors,
         recent: recentConnectors,
+      },
+      telegramWingman: {
+        updatedAt: sectionUpdatedAt.telegramWingman,
+        config: telegramWingmanConfig,
       },
     },
   };
@@ -412,6 +433,15 @@ export function applyCloudSnapshotToLocalStorage(
     update.recentConnectors = merged.sections.connectors.recent;
   }
 
+  if (
+    merged.sections.telegramWingman?.config &&
+    JSON.stringify(merged.sections.telegramWingman.config) !==
+      JSON.stringify(currentLocal.sections.telegramWingman?.config ?? null)
+  ) {
+    const savedWingman = saveTelegramWingmanConfig(merged.sections.telegramWingman.config);
+    update.telegramWingmanConfig = savedWingman;
+  }
+
   const existingMeta = readCloudSyncMeta();
   writeCloudSyncMeta({
     lastSyncedHash: existingMeta.lastSyncedHash,
@@ -427,6 +457,10 @@ export function applyCloudSnapshotToLocalStorage(
       connectors: Math.max(
         existingMeta.sectionUpdatedAt.connectors,
         merged.sections.connectors.updatedAt,
+      ),
+      telegramWingman: Math.max(
+        existingMeta.sectionUpdatedAt.telegramWingman,
+        merged.sections.telegramWingman?.updatedAt ?? 0,
       ),
     },
   });
@@ -623,7 +657,8 @@ export class CloudSyncController {
           update.themeOverride !== undefined ||
           update.enabledConnectors !== undefined ||
           update.recentConnectors !== undefined ||
-          update.userId !== undefined
+          update.userId !== undefined ||
+          update.telegramWingmanConfig !== undefined
         ) {
           this.onHydrate?.(update);
         }
@@ -761,7 +796,8 @@ export class CloudSyncController {
           update.themeOverride !== undefined ||
           update.enabledConnectors !== undefined ||
           update.recentConnectors !== undefined ||
-          update.userId !== undefined
+          update.userId !== undefined ||
+          update.telegramWingmanConfig !== undefined
         ) {
           this.onHydrate?.(update);
         }

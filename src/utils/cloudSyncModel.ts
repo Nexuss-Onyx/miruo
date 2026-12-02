@@ -16,6 +16,11 @@ import {
   type PueRepositorySnapshot,
 } from '../pue/transport.js';
 import { mergeRecentConnectors, sanitizeConnectorList } from './connectors.js';
+import {
+  createDefaultTelegramWingmanConfig,
+  sanitizeTelegramWingmanConfig,
+  type TelegramWingmanConfig,
+} from './telegramWingmanConfig.js';
 import type { ChatMessage, ThemePolarity } from './thread.js';
 
 export const CLOUD_SYNC_SCHEMA_VERSION = 1 as const;
@@ -28,6 +33,7 @@ export interface MiruoCloudSectionTimestamps {
   pue: number;
   preferences: number;
   connectors: number;
+  telegramWingman: number;
 }
 
 export interface MiruoCloudSyncMeta {
@@ -64,6 +70,10 @@ export interface MiruoCloudSnapshot {
       enabled: string[];
       recent: string[];
     };
+    telegramWingman?: {
+      updatedAt: number;
+      config: TelegramWingmanConfig;
+    };
   };
 }
 
@@ -77,6 +87,7 @@ export function createEmptyCloudSyncMeta(): MiruoCloudSyncMeta {
       pue: 0,
       preferences: 0,
       connectors: 0,
+      telegramWingman: 0,
     },
   };
 }
@@ -108,6 +119,10 @@ export function createEmptyCloudSnapshot(updatedAt = 0): MiruoCloudSnapshot {
         userId: '',
         enabled: [],
         recent: [],
+      },
+      telegramWingman: {
+        updatedAt: 0,
+        config: createDefaultTelegramWingmanConfig(),
       },
     },
   };
@@ -232,6 +247,10 @@ export function sanitizeCloudSnapshot(raw: unknown): MiruoCloudSnapshot | null {
     sections.connectors && typeof sections.connectors === 'object'
       ? (sections.connectors as Record<string, unknown>)
       : {};
+  const wingmanSec =
+    sections.telegramWingman && typeof sections.telegramWingman === 'object'
+      ? (sections.telegramWingman as Record<string, unknown>)
+      : {};
 
   const memorySnapshot = isValidMemorySnapshot(memorySec.snapshot)
     ? memorySec.snapshot
@@ -266,6 +285,10 @@ export function sanitizeCloudSnapshot(raw: unknown): MiruoCloudSnapshot | null {
         userId: normalizeUserId(connSec.userId),
         enabled: sanitizeConnectorList(connSec.enabled, 100),
         recent: sanitizeConnectorList(connSec.recent, 20),
+      },
+      telegramWingman: {
+        updatedAt: normalizeTimestamp(wingmanSec.updatedAt, 0),
+        config: sanitizeTelegramWingmanConfig(wingmanSec.config),
       },
     },
   };
@@ -335,6 +358,7 @@ export function computeCloudSnapshotHash(snapshot: MiruoCloudSnapshot): string {
       enabled: snapshot.sections.connectors.enabled,
       recent: snapshot.sections.connectors.recent,
     },
+    telegramWingman: sanitizeTelegramWingmanConfig(snapshot.sections.telegramWingman?.config),
   });
 
   let h1 = 0x811c9dc5;
@@ -360,6 +384,17 @@ export function hasMeaningfulCloudState(snapshot: MiruoCloudSnapshot): boolean {
   if (snapshot.sections.preferences.themeOverride !== null) return true;
   if (snapshot.sections.connectors.enabled.length > 0) return true;
   if (snapshot.sections.connectors.recent.length > 0) return true;
+  const wing = snapshot.sections.telegramWingman?.config;
+  if (
+    wing &&
+    (wing.enabled ||
+      wing.lovelyTargets.length > 0 ||
+      wing.againstTargets.length > 0 ||
+      wing.defaultMode !== 'adaptive' ||
+      Boolean(wing.customDirective))
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -439,6 +474,16 @@ export function mergeCloudSnapshots(
     ? mergeRecentConnectors(remote.sections.connectors.recent, local.sections.connectors.recent, 20)
     : mergeRecentConnectors(local.sections.connectors.recent, remote.sections.connectors.recent, 20);
 
+  const localWingTs = local.sections.telegramWingman?.updatedAt ?? 0;
+  const remoteWingTs = remote.sections.telegramWingman?.updatedAt ?? 0;
+  const remoteWingNewer =
+    (localWingTs === 0 && remoteWingTs > 0) || remoteWingTs > localWingTs;
+  const mergedWingConfig = sanitizeTelegramWingmanConfig(
+    remoteWingNewer
+      ? remote.sections.telegramWingman?.config
+      : local.sections.telegramWingman?.config ?? remote.sections.telegramWingman?.config,
+  );
+
   const merged: MiruoCloudSnapshot = {
     v: CLOUD_SYNC_SCHEMA_VERSION,
     updatedAt: Math.max(local.updatedAt, remote.updatedAt),
@@ -468,6 +513,10 @@ export function mergeCloudSnapshots(
         userId: mergedUserId,
         enabled: sanitizeConnectorList(mergedEnabled, 100),
         recent: sanitizeConnectorList(mergedRecent, 20),
+      },
+      telegramWingman: {
+        updatedAt: Math.max(localWingTs, remoteWingTs),
+        config: mergedWingConfig,
       },
     },
   };

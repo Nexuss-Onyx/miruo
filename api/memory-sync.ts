@@ -2,6 +2,7 @@ import {
   ApiHttpError,
   applyMiruoPueCorrection,
   getMiruoCloudSyncState,
+  handleTelegramAssistantRequest,
   syncMiruoCloudState,
   syncMiruoMemory,
   type CloudSyncRequestBody,
@@ -12,8 +13,25 @@ import {
 export async function GET(request: Request): Promise<Response> {
   try {
     const url = new URL(request.url);
+    const mode = url.searchParams.get('mode');
+    const isTelegramAssistant =
+      mode === 'telegram-assistant' ||
+      url.pathname.endsWith('/telegram-assistant');
+    if (isTelegramAssistant) {
+      const query: Record<string, string | undefined> = {};
+      url.searchParams.forEach((v, k) => {
+        query[k] = v;
+      });
+      const result = await handleTelegramAssistantRequest({
+        method: 'GET',
+        query,
+        authHeader: request.headers.get('authorization'),
+      });
+      return Response.json(result, { status: 200 });
+    }
+
     const isCloudSync =
-      url.searchParams.get('mode') === 'cloud-sync' ||
+      mode === 'cloud-sync' ||
       url.pathname.endsWith('/cloud-sync');
 
     if (!isCloudSync) {
@@ -40,6 +58,9 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const url = new URL(request.url);
     const mode = url.searchParams.get('mode');
+    const isTelegramAssistant =
+      mode === 'telegram-assistant' ||
+      url.pathname.endsWith('/telegram-assistant');
     const isPueCorrection =
       mode === 'pue-correction' ||
       url.pathname.endsWith('/pue-correction');
@@ -47,6 +68,20 @@ export async function POST(request: Request): Promise<Response> {
       mode === 'cloud-sync' ||
       url.pathname.endsWith('/cloud-sync');
     const body = await request.json().catch(() => ({}));
+
+    if (isTelegramAssistant) {
+      const query: Record<string, string | undefined> = {};
+      url.searchParams.forEach((v, k) => {
+        query[k] = v;
+      });
+      const result = await handleTelegramAssistantRequest({
+        method: 'POST',
+        query,
+        body: (body && typeof body === 'object' ? body : {}) as Record<string, unknown>,
+        authHeader: request.headers.get('authorization'),
+      });
+      return Response.json(result, { status: 200 });
+    }
 
     if (isCloudSync) {
       const result = await syncMiruoCloudState(body as CloudSyncRequestBody);
