@@ -2,6 +2,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { Api, Logger, TelegramClient, utils } from 'telegram';
 import type { EntityLike } from 'telegram/define.js';
 import { LogLevel } from 'telegram/extensions/Logger.js';
+import { returnBigInt } from 'telegram/Helpers.js';
 import { StringSession } from 'telegram/sessions/index.js';
 import { CustomFile } from 'telegram/client/uploads.js';
 import {
@@ -163,6 +164,14 @@ export function decodeSnapshotBuffer(payload: Buffer): MiruoCloudSnapshot | null
 
 export function sanitizeTelegramError(err: unknown): string {
   const creds = getTelegramDbCredentials();
+  const rpcCode =
+    err &&
+    typeof err === 'object' &&
+    'errorMessage' in err &&
+    typeof (err as { errorMessage?: unknown }).errorMessage === 'string'
+      ? (err as { errorMessage: string }).errorMessage.trim()
+      : '';
+
   let message =
     err instanceof Error ? err.message : typeof err === 'string' ? err : 'Telegram sync error';
 
@@ -172,16 +181,90 @@ export function sanitizeTelegramError(err: unknown): string {
   if (creds?.apiHash) {
     message = message.split(creds.apiHash).join('[REDACTED]');
   }
-  if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED/i.test(message)) {
+
+  const combined = `${rpcCode} ${message}`;
+
+  if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED/i.test(combined)) {
     return 'Telegram session is invalid or expired.';
   }
-  if (/FLOOD_WAIT/i.test(message)) {
+  if (/FLOOD_WAIT/i.test(combined)) {
     return 'Telegram rate limit reached; sync will retry automatically.';
   }
-  if (/timeout/i.test(message)) {
+  if (/PEER_NOT_FOUND|Could not find the input entity/i.test(combined)) {
+    return 'Configured Telegram storage channel was not found for this account.';
+  }
+  if (
+    /CHANNEL_PRIVATE|CHANNEL_INVALID|CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_DOCS_FORBIDDEN/i.test(
+      combined,
+    )
+  ) {
+    return 'Telegram account lacks access to post in the storage channel.';
+  }
+  if (/timeout/i.test(combined)) {
     return 'Telegram connection timed out.';
   }
+  if (rpcCode && /^[A-Z0-9_]{3,48}$/.test(rpcCode)) {
+    return `Unable to sync with Telegram cloud storage (${rpcCode}).`;
+  }
   return 'Unable to sync with Telegram cloud storage.';
+}
+
+export function matchEntityForPeerTarget(
+  entity: unknown,
+  rawPeer: string,
+): Api.TypeInputPeer | null {
+  if (!entity || typeof entity !== 'object') return null;
+  if (entity instanceof Api.ChatEmpty || entity instanceof Api.UserEmpty) {
+    return null;
+  }
+
+  const normalizedTarget = rawPeer.trim();
+  const lowerTarget = normalizedTarget.toLowerCase();
+  const strippedChannelId = normalizedTarget.startsWith('-100')
+    ? normalizedTarget.slice(4)
+    : '';
+  const strippedGroupId =
+    normalizedTarget.startsWith('-') && !normalizedTarget.startsWith('-100')
+      ? normalizedTarget.slice(1)
+      : '';
+
+  let entityPeerId = '';
+  try {
+    entityPeerId = utils.getPeerId(entity as never);
+  } catch {
+    entityPeerId = '';
+  }
+
+  const rawId =
+    'id' in entity && (entity as { id?: unknown }).id !== undefined
+      ? String((entity as { id: unknown }).id)
+      : '';
+  const username =
+    'username' in entity && typeof (entity as { username?: unknown }).username === 'string'
+      ? (entity as { username: string }).username.toLowerCase()
+      : '';
+
+  const isMatch =
+    (entityPeerId !== '' && entityPeerId === normalizedTarget) ||
+    (strippedChannelId !== '' && rawId === strippedChannelId && !(entity instanceof Api.User)) ||
+    (strippedGroupId !== '' && rawId === strippedGroupId && entity instanceof Api.Chat) ||
+    (rawId !== '' && rawId === normalizedTarget) ||
+    (username !== '' && (lowerTarget === username || lowerTarget === `@${username}`));
+
+  if (!isMatch) return null;
+
+  if (entity instanceof Api.Chat && entity.migratedTo instanceof Api.InputChannel) {
+    return new Api.InputPeerChannel({
+      channelId: entity.migratedTo.channelId,
+      accessHash: entity.migratedTo.accessHash,
+    });
+  }
+
+  try {
+    return utils.getInputPeer(entity as never);
+  } catch {
+    return null;
+  }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -206,6 +289,139 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     this.creds = creds;
   }
 
+  private async scanRawDialogsForPeer(
+    client: TelegramClient,
+    rawPeer: string,
+  ): Promise<Api.TypeInputPeer | null> {
+    const folders: Array<{ folderId: number | undefined; maxPages: number }> = [
+      { folderId: undefined, maxPages: 8 },
+      { folderId: 1, maxPages: 4 },
+    ];
+
+    for (const { folderId, maxPages } of folders) {
+      let offsetDate = 0;
+      let offsetId = 0;
+      let offsetPeer: Api.TypeInputPeer = new Api.InputPeerEmpty();
+      let excludePinned = false;
+
+      for (let page = 0; page < maxPages; page++) {
+        const result = await client.invoke(
+          new Api.messages.GetDialogs({
+            offsetDate,
+            offsetId,
+            offsetPeer,
+            limit: 100,
+            hash: returnBigInt(0),
+            excludePinned,
+            folderId,
+          }),
+        );
+
+        if (result instanceof Api.messages.DialogsNotModified) {
+          break;
+        }
+
+        const allEntities = [...(result.chats ?? []), ...(result.users ?? [])];
+        for (const entity of allEntities) {
+          const matched = matchEntityForPeerTarget(entity, rawPeer);
+          if (matched) {
+            return matched;
+          }
+        }
+
+        if (!(result instanceof Api.messages.DialogsSlice) || result.dialogs.length === 0) {
+          break;
+        }
+
+        const entitiesByPeerId = new Map<string, Api.TypeChat | Api.TypeUser>();
+        for (const entity of allEntities) {
+          if (entity instanceof Api.ChatEmpty || entity instanceof Api.UserEmpty) continue;
+          try {
+            entitiesByPeerId.set(utils.getPeerId(entity as never), entity);
+          } catch {
+            // Skip entities without a peer ID
+          }
+        }
+
+        const msgByKey = new Map<string, Api.Message>();
+        for (const msg of result.messages ?? []) {
+          if (!(msg instanceof Api.Message) || !msg.peerId) continue;
+          try {
+            const pId = utils.getPeerId(msg.peerId);
+            msgByKey.set(`${pId}:${msg.id}`, msg);
+          } catch {
+            // Skip unparseable message peers
+          }
+        }
+
+        let nextOffsetFound = false;
+        for (let idx = result.dialogs.length - 1; idx >= 0; idx--) {
+          const dlg = result.dialogs[idx];
+          if (!(dlg instanceof Api.Dialog)) continue;
+
+          let dlgPeerId = '';
+          try {
+            dlgPeerId = utils.getPeerId(dlg.peer);
+          } catch {
+            continue;
+          }
+
+          const entity = entitiesByPeerId.get(dlgPeerId);
+          const topMsg = msgByKey.get(`${dlgPeerId}:${dlg.topMessage}`);
+          if (!entity || !topMsg) continue;
+
+          let candidateOffsetPeer: Api.TypeInputPeer | null = null;
+          try {
+            candidateOffsetPeer = utils.getInputPeer(entity as never, true, false);
+          } catch {
+            candidateOffsetPeer = null;
+          }
+          if (!candidateOffsetPeer) continue;
+
+          const nextDate = typeof topMsg.date === 'number' ? topMsg.date : 0;
+          const nextId = typeof topMsg.id === 'number' ? topMsg.id : 0;
+          if (nextDate === offsetDate && nextId === offsetId) {
+            break;
+          }
+
+          offsetDate = nextDate;
+          offsetId = nextId;
+          offsetPeer = candidateOffsetPeer;
+          excludePinned = true;
+          nextOffsetFound = true;
+          break;
+        }
+
+        if (!nextOffsetFound) {
+          break;
+        }
+      }
+    }
+
+    // Also inspect inactive and admined public channels in case the target is muted/left/unlisted
+    try {
+      const inactive = await client.invoke(new Api.channels.GetInactiveChannels());
+      for (const chat of inactive.chats ?? []) {
+        const matched = matchEntityForPeerTarget(chat, rawPeer);
+        if (matched) return matched;
+      }
+    } catch {
+      // Ignore if unavailable
+    }
+
+    try {
+      const admined = await client.invoke(new Api.channels.GetAdminedPublicChannels({}));
+      for (const chat of admined.chats ?? []) {
+        const matched = matchEntityForPeerTarget(chat, rawPeer);
+        if (matched) return matched;
+      }
+    } catch {
+      // Ignore if unavailable
+    }
+
+    return null;
+  }
+
   private async resolveTargetPeer(client: TelegramClient): Promise<EntityLike> {
     if (this.cachedInputPeer) {
       return this.cachedInputPeer;
@@ -219,39 +435,38 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       return 'me';
     }
 
+    // Check in-memory / session entity cache first without firing a doomed accessHash=0 RPC
     try {
+      const cached = client.session.getInputEntity(parsedTarget);
+      if (cached) {
+        this.cachedInputPeer = cached;
+        return cached;
+      }
+    } catch {
+      // Cold-start StringSession has no cached accessHash yet
+    }
+
+    // Username or invite targets can be resolved directly via Telegram's contacts resolver
+    if (typeof parsedTarget === 'string') {
       const resolved = await client.getInputEntity(parsedTarget);
       this.cachedInputPeer = resolved;
       return resolved;
+    }
+
+    // Numeric peer (channel/supergroup/chat): scan raw dialogs directly across active + archived folders
+    const fromDialogs = await this.scanRawDialogsForPeer(client, rawPeer);
+    if (fromDialogs) {
+      this.cachedInputPeer = fromDialogs;
+      return fromDialogs;
+    }
+
+    try {
+      const fallback = await client.getInputEntity(parsedTarget);
+      this.cachedInputPeer = fallback;
+      return fallback;
     } catch {
-      // Cold-start StringSession has no cached accessHash for private channels/groups;
-      // load dialogs so GramJS receives the channel/chat accessHash from Telegram.
+      throw new Error('PEER_NOT_FOUND: Target channel was not found in Telegram dialogs.');
     }
-
-    const dialogs = await client.getDialogs({ limit: 150 });
-    const strippedChannelId = rawPeer.startsWith('-100') ? rawPeer.slice(4) : '';
-    for (const dialog of dialogs) {
-      if (!dialog.entity) continue;
-      const peerId = utils.getPeerId(dialog.entity);
-      const dialogId = dialog.id?.toString();
-      const entityId =
-        'id' in dialog.entity && dialog.entity.id !== undefined
-          ? dialog.entity.id.toString()
-          : '';
-      if (
-        peerId === rawPeer ||
-        dialogId === rawPeer ||
-        (strippedChannelId && entityId === strippedChannelId)
-      ) {
-        const inputPeer = utils.getInputPeer(dialog.entity);
-        this.cachedInputPeer = inputPeer;
-        return inputPeer;
-      }
-    }
-
-    const fallback = await client.getInputEntity(parsedTarget);
-    this.cachedInputPeer = fallback;
-    return fallback;
   }
 
   private clearIdleTimer(): void {
@@ -337,9 +552,8 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
 
   public async verifyConnection(): Promise<boolean> {
     return this.withClient(async (client) => {
-      const authorized = await client.checkAuthorization();
-      if (!authorized) return false;
-      await this.resolveTargetPeer(client);
+      const targetPeer = await this.resolveTargetPeer(client);
+      await client.getMessages(targetPeer, { limit: 1 });
       return true;
     });
   }
@@ -347,21 +561,28 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
   public async fetchLatestRecord(): Promise<TelegramStorageListing> {
     return this.withClient(async (client) => {
       const targetPeer = await this.resolveTargetPeer(client);
-      const searched = await client.getMessages(targetPeer, {
-        search: TELEGRAM_DB_TAG,
-        limit: 10,
-      });
-
       const candidates = new Map<number, Api.Message>();
-      for (const msg of searched) {
+
+      // Read recent history first so newly uploaded revisions are visible immediately
+      // without waiting for Telegram's search index.
+      const recent = await client.getMessages(targetPeer, { limit: 20 });
+      for (const msg of recent) {
         if (msg && typeof msg.id === 'number') {
           candidates.set(msg.id, msg);
         }
       }
 
-      if (candidates.size === 0) {
-        const recent = await client.getMessages(targetPeer, { limit: 20 });
-        for (const msg of recent) {
+      const hasTaggedRecent = Array.from(candidates.values()).some((msg) => {
+        const text = typeof msg.message === 'string' ? msg.message : '';
+        return text.trim().startsWith(TELEGRAM_DB_TAG) && Boolean(msg.media);
+      });
+
+      if (!hasTaggedRecent) {
+        const searched = await client.getMessages(targetPeer, {
+          search: TELEGRAM_DB_TAG,
+          limit: 10,
+        });
+        for (const msg of searched) {
           if (msg && typeof msg.id === 'number') {
             candidates.set(msg.id, msg);
           }

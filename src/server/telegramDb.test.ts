@@ -6,6 +6,7 @@ import {
   DEFAULT_TELEGRAM_DB_PEER,
   encodeSnapshotBuffer,
   getTelegramDbCredentials,
+  matchEntityForPeerTarget,
   parseTelegramCaptionMeta,
   parseTelegramPeerTarget,
   sanitizeTelegramError,
@@ -13,7 +14,8 @@ import {
   type TelegramStorageListing,
   type TelegramStorageTransport,
 } from './telegramDb.js';
-import { utils } from 'telegram';
+import { Api, utils } from 'telegram';
+import { returnBigInt } from 'telegram/Helpers.js';
 import { createEmptyCloudSnapshot } from '../utils/cloudSyncModel.js';
 
 function createMockTransport() {
@@ -216,6 +218,18 @@ test('sanitizeTelegramError never leaks credentials and translates known Telegra
       sanitizeTelegramError(new Error('FLOOD_WAIT_30')),
       'Telegram rate limit reached; sync will retry automatically.',
     );
+    assert.equal(
+      sanitizeTelegramError(new Error('PEER_NOT_FOUND: Target channel missing')),
+      'Configured Telegram storage channel was not found for this account.',
+    );
+    assert.equal(
+      sanitizeTelegramError(Object.assign(new Error('Forbidden'), { errorMessage: 'CHAT_WRITE_FORBIDDEN' })),
+      'Telegram account lacks access to post in the storage channel.',
+    );
+    assert.equal(
+      sanitizeTelegramError(Object.assign(new Error('RPC'), { errorMessage: 'USER_BANNED_IN_CHANNEL' })),
+      'Unable to sync with Telegram cloud storage (USER_BANNED_IN_CHANNEL).',
+    );
   } finally {
     if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
     else process.env.TELEGRAM_SESSION = prevSession;
@@ -256,4 +270,45 @@ test('permanent storage channel defaults to -1004327844302 and parses to PeerCha
     if (prevPeer === undefined) delete process.env.TELEGRAM_DB_PEER;
     else process.env.TELEGRAM_DB_PEER = prevPeer;
   }
+});
+
+test('matchEntityForPeerTarget resolves private Channel, migrated Chat, and safely skips min/empty entities', () => {
+  const channel = new Api.Channel({
+    id: returnBigInt('4327844302'),
+    title: 'Miruo DB',
+    photo: new Api.ChatPhotoEmpty(),
+    date: 1700000000,
+    accessHash: returnBigInt('998877665544'),
+  });
+  const resolved = matchEntityForPeerTarget(channel, '-1004327844302');
+  assert.ok(resolved instanceof Api.InputPeerChannel);
+  assert.equal(resolved.channelId.toString(), '4327844302');
+  assert.equal(resolved.accessHash.toString(), '998877665544');
+
+  const minChannel = new Api.Channel({
+    id: returnBigInt('4327844302'),
+    title: 'Miruo DB Min',
+    photo: new Api.ChatPhotoEmpty(),
+    date: 1700000000,
+    min: true,
+  });
+  assert.equal(matchEntityForPeerTarget(minChannel, '-1004327844302'), null);
+
+  const migratedChat = new Api.Chat({
+    id: returnBigInt('555111'),
+    title: 'Old Group',
+    photo: new Api.ChatPhotoEmpty(),
+    participantsCount: 1,
+    date: 1700000000,
+    version: 1,
+    migratedTo: new Api.InputChannel({
+      channelId: returnBigInt('4327844302'),
+      accessHash: returnBigInt('777888999'),
+    }),
+  });
+  const migratedResolved = matchEntityForPeerTarget(migratedChat, '-555111');
+  assert.ok(migratedResolved instanceof Api.InputPeerChannel);
+  assert.equal(migratedResolved.channelId.toString(), '4327844302');
+
+  assert.equal(matchEntityForPeerTarget(new Api.ChatEmpty({ id: returnBigInt('1') }), '-1004327844302'), null);
 });
