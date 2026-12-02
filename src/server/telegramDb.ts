@@ -17,8 +17,8 @@ import {
 } from '../utils/cloudSyncModel.js';
 
 export const TELEGRAM_DB_TAG = '#MIRUO_DB_V1';
-export const DEFAULT_TELEGRAM_DB_PEER = '-1004327844302';
-export const DEFAULT_TELEGRAM_DB_USERNAME = 'paraddb';
+export const DEFAULT_TELEGRAM_DB_PEER = 'https://t.me/trustedpay1';
+export const DEFAULT_TELEGRAM_DB_USERNAME = 'trustedpay1';
 export const TELEGRAM_DB_FILENAME_JSON = 'miruo-cloud-db-v1.json';
 export const TELEGRAM_DB_FILENAME_GZIP = 'miruo-cloud-db-v1.json.gz';
 const GZIP_THRESHOLD_BYTES = 32_768;
@@ -296,7 +296,7 @@ export function classifyTelegramError(err: unknown): TelegramErrorClassification
     };
   }
   if (
-    /CHANNEL_PRIVATE|CHANNEL_INVALID|CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_DOCS_FORBIDDEN|USER_BANNED_IN_CHANNEL|CHAT_RESTRICTED|USER_NOT_PARTICIPANT/i.test(
+    /CHANNEL_PRIVATE|CHANNEL_INVALID|CHAT_WRITE_FORBIDDEN|CHAT_GUEST_SEND_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_DOCS_FORBIDDEN|CHAT_SEND_MEDIA_FORBIDDEN|USER_BANNED_IN_CHANNEL|CHAT_RESTRICTED|USER_NOT_PARTICIPANT/i.test(
       combined,
     )
   ) {
@@ -977,20 +977,59 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
         channelId: inputPeer.channelId,
         accessHash: inputPeer.accessHash,
       });
-      const [channelsRes, participantRes] = await Promise.all([
-        client.invoke(new Api.channels.GetChannels({ id: [inputChannel] })),
-        client.invoke(
-          new Api.channels.GetParticipant({
-            channel: inputChannel,
-            participant: new Api.InputPeerSelf(),
-          }),
-        ),
-      ]);
-      const channelEntity =
-        channelsRes.chats?.[0] ??
+      let channelsRes = await client.invoke(new Api.channels.GetChannels({ id: [inputChannel] }));
+      let channelEntity = channelsRes.chats?.[0] ?? null;
+
+      if (
+        channelEntity instanceof Api.Channel &&
+        channelEntity.left &&
+        channelEntity.megagroup &&
+        !channelEntity.broadcast &&
+        !channelEntity.joinRequest
+      ) {
+        await client.invoke(new Api.channels.JoinChannel({ channel: inputChannel }));
+        channelsRes = await client.invoke(new Api.channels.GetChannels({ id: [inputChannel] }));
+        channelEntity = channelsRes.chats?.[0] ?? channelEntity;
+      }
+
+      if (channelEntity instanceof Api.Channel) {
+        if (channelEntity.left) {
+          throw Object.assign(new Error('USER_NOT_PARTICIPANT'), {
+            errorMessage: 'USER_NOT_PARTICIPANT',
+          });
+        }
+        if (channelEntity.creator) {
+          return;
+        }
+        if (channelEntity.adminRights) {
+          if (channelEntity.broadcast && !channelEntity.adminRights.postMessages) {
+            throw Object.assign(new Error('CHAT_ADMIN_REQUIRED'), {
+              errorMessage: 'CHAT_ADMIN_REQUIRED',
+            });
+          }
+          return;
+        }
+        if (channelEntity.bannedRights?.sendMessages || channelEntity.bannedRights?.viewMessages) {
+          throw Object.assign(new Error('USER_BANNED_IN_CHANNEL'), {
+            errorMessage: 'USER_BANNED_IN_CHANNEL',
+          });
+        }
+        if (!channelEntity.broadcast && !channelEntity.defaultBannedRights?.sendMessages) {
+          return;
+        }
+      }
+
+      const participantRes = await client.invoke(
+        new Api.channels.GetParticipant({
+          channel: inputChannel,
+          participant: new Api.InputPeerSelf(),
+        }),
+      );
+      const fallbackEntity =
+        channelEntity ??
         participantRes.chats?.find((c) => !(c instanceof Api.ChatEmpty)) ??
         null;
-      assertChannelParticipantWriteAccess(channelEntity, participantRes.participant);
+      assertChannelParticipantWriteAccess(fallbackEntity, participantRes.participant);
     }
   }
 
@@ -1063,12 +1102,25 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
         if (!authorized) {
           throw new Error('AUTH_KEY_UNREGISTERED');
         }
+        let accountLabel = '';
+        try {
+          const me = await withTimeout(client.getMe(), 5_000, 'Telegram getMe');
+          if (me instanceof Api.User) {
+            if (me.username) {
+              accountLabel = ` (@${me.username})`;
+            } else if (me.firstName) {
+              accountLabel = ` (${me.firstName})`;
+            }
+          }
+        } catch {
+          // Non-fatal: keep generic authorization message
+        }
         checks.push({
           step: 'auth',
           label: 'Session authorization',
           ok: true,
           durationMs: Date.now() - tAuth,
-          detail: 'Telegram user session is authorized.',
+          detail: `Telegram user session is authorized${accountLabel}.`,
         });
       } catch (err) {
         const info = classifyTelegramError(err);
@@ -1310,17 +1362,32 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
   }): Promise<{ messageId: number }> {
     return this.withClient(async (client) => {
       const targetPeer = await this.resolveTargetPeer(client);
-      const file = new CustomFile(params.fileName, params.payload.byteLength, '', params.payload);
-      const sent = await client.sendFile(targetPeer, {
-        file,
-        forceDocument: true,
-        caption: params.caption,
-        attributes: [
-          new Api.DocumentAttributeFilename({
-            fileName: params.fileName,
-          }),
-        ],
-      });
+      const sendOnce = async () => {
+        const file = new CustomFile(params.fileName, params.payload.byteLength, '', params.payload);
+        return client.sendFile(targetPeer, {
+          file,
+          forceDocument: true,
+          caption: params.caption,
+          attributes: [
+            new Api.DocumentAttributeFilename({
+              fileName: params.fileName,
+            }),
+          ],
+        });
+      };
+
+      let sent: Api.Message;
+      try {
+        sent = await sendOnce();
+      } catch (err) {
+        const classified = classifyTelegramError(err);
+        if (classified.errorCode === 'ACCESS_DENIED') {
+          await this.verifyTargetWriteAccess(client, targetPeer);
+          sent = await sendOnce();
+        } else {
+          throw err;
+        }
+      }
       return { messageId: typeof sent.id === 'number' ? sent.id : 0 };
     });
   }

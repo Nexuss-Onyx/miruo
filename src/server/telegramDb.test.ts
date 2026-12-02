@@ -250,10 +250,11 @@ test('sanitizeTelegramError never leaks credentials and translates known Telegra
   }
 });
 
-test('permanent storage channel defaults to -1004327844302 and parses to PeerChannel ID', () => {
-  assert.equal(DEFAULT_TELEGRAM_DB_PEER, '-1004327844302');
+test('default storage target uses https://t.me/trustedpay1 and numeric -100 IDs still parse to PeerChannel ID', () => {
+  assert.equal(DEFAULT_TELEGRAM_DB_PEER, 'https://t.me/trustedpay1');
+  assert.equal(parseTelegramPeerTarget(DEFAULT_TELEGRAM_DB_PEER), 'trustedpay1');
 
-  const parsed = parseTelegramPeerTarget(DEFAULT_TELEGRAM_DB_PEER);
+  const parsed = parseTelegramPeerTarget('-1004327844302');
   assert.notEqual(typeof parsed, 'string');
   assert.equal(utils.getPeerId(utils.getPeer(parsed as never)), '-1004327844302');
   assert.equal(parseTelegramPeerTarget('me'), 'me');
@@ -269,7 +270,7 @@ test('permanent storage channel defaults to -1004327844302 and parses to PeerCha
 
   try {
     const creds = getTelegramDbCredentials();
-    assert.equal(creds?.peer, '-1004327844302');
+    assert.equal(creds?.peer, 'https://t.me/trustedpay1');
   } finally {
     if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
     else process.env.TELEGRAM_SESSION = prevSession;
@@ -323,27 +324,28 @@ test('matchEntityForPeerTarget resolves private Channel, migrated Chat, and safe
   assert.equal(matchEntityForPeerTarget(new Api.ChatEmpty({ id: returnBigInt('1') }), '-1004327844302'), null);
 });
 
-test('public channel username normalization and resolved peer selection handle t.me/paraddb', () => {
-  assert.equal(DEFAULT_TELEGRAM_DB_USERNAME, 'paraddb');
-  assert.equal(extractTelegramUsernameTarget('https://t.me/paraddb'), 'paraddb');
-  assert.equal(extractTelegramUsernameTarget('t.me/paraddb/'), 'paraddb');
-  assert.equal(extractTelegramUsernameTarget('@paraddb'), 'paraddb');
+test('public group/channel username normalization and resolved peer selection handle t.me/trustedpay1', () => {
+  assert.equal(DEFAULT_TELEGRAM_DB_USERNAME, 'trustedpay1');
+  assert.equal(extractTelegramUsernameTarget('https://t.me/trustedpay1'), 'trustedpay1');
+  assert.equal(extractTelegramUsernameTarget('t.me/trustedpay1/'), 'trustedpay1');
+  assert.equal(extractTelegramUsernameTarget('@trustedpay1'), 'trustedpay1');
   assert.equal(extractTelegramUsernameTarget('-1004327844302'), null);
 
-  assert.equal(parseTelegramPeerTarget('https://t.me/paraddb'), 'paraddb');
-  assert.equal(parseTelegramPeerTarget('t.me/paraddb'), 'paraddb');
-  assert.equal(parseTelegramPeerTarget('@paraddb'), 'paraddb');
+  assert.equal(parseTelegramPeerTarget('https://t.me/trustedpay1'), 'trustedpay1');
+  assert.equal(parseTelegramPeerTarget('t.me/trustedpay1'), 'trustedpay1');
+  assert.equal(parseTelegramPeerTarget('@trustedpay1'), 'trustedpay1');
 
   const exactChannel = new Api.Channel({
     id: returnBigInt('4327844302'),
-    title: 'Paradox Storage',
-    username: 'paraddb',
+    title: 'Trusted-pay',
+    username: 'trustedpay1',
     photo: new Api.ChatPhotoEmpty(),
     date: 1700000000,
+    megagroup: true,
     accessHash: returnBigInt('112233445566'),
   });
 
-  const matchedLink = matchEntityForPeerTarget(exactChannel, 'https://t.me/paraddb');
+  const matchedLink = matchEntityForPeerTarget(exactChannel, 'https://t.me/trustedpay1');
   assert.ok(matchedLink instanceof Api.InputPeerChannel);
   assert.equal(matchedLink.channelId.toString(), '4327844302');
 
@@ -353,7 +355,7 @@ test('public channel username normalization and resolved peer selection handle t
       chats: [exactChannel],
       users: [],
     },
-    DEFAULT_TELEGRAM_DB_PEER,
+    '-1004327844302',
     DEFAULT_TELEGRAM_DB_USERNAME,
   );
   assert.ok(exactSelection.matchedPeer instanceof Api.InputPeerChannel);
@@ -619,4 +621,34 @@ test('assertChannelParticipantWriteAccess validates creator, admin postMessages,
   );
   assert.equal(notMember.errorCode, 'ACCESS_DENIED');
   assert.equal(notMember.rpcCode, 'USER_NOT_PARTICIPANT');
+
+  const guestSendForbidden = classifyTelegramError(
+    Object.assign(new Error('CHAT_GUEST_SEND_FORBIDDEN'), { errorMessage: 'CHAT_GUEST_SEND_FORBIDDEN' }),
+  );
+  assert.equal(guestSendForbidden.errorCode, 'ACCESS_DENIED');
+  assert.equal(guestSendForbidden.rpcCode, 'CHAT_GUEST_SEND_FORBIDDEN');
+
+  const publicMegagroup = new Api.Channel({
+    id: returnBigInt('123456789'),
+    title: 'Trusted-pay',
+    username: 'trustedpay1',
+    photo: new Api.ChatPhotoEmpty(),
+    date: 1700000000,
+    broadcast: false,
+    megagroup: true,
+    accessHash: returnBigInt('12345'),
+    defaultBannedRights: new Api.ChatBannedRights({
+      untilDate: 0,
+      sendMessages: false,
+    }),
+  });
+  assert.doesNotThrow(() =>
+    assertChannelParticipantWriteAccess(
+      publicMegagroup,
+      new Api.ChannelParticipant({
+        userId: returnBigInt('4'),
+        date: 1700000000,
+      }),
+    ),
+  );
 });
