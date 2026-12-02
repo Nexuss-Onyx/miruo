@@ -18,11 +18,13 @@ import {
 
 export const TELEGRAM_DB_TAG = '#MIRUO_DB_V1';
 export const DEFAULT_TELEGRAM_DB_PEER = '-1004327844302';
+export const DEFAULT_TELEGRAM_DB_USERNAME = 'paraddb';
 export const TELEGRAM_DB_FILENAME_JSON = 'miruo-cloud-db-v1.json';
 export const TELEGRAM_DB_FILENAME_GZIP = 'miruo-cloud-db-v1.json.gz';
 const GZIP_THRESHOLD_BYTES = 32_768;
 const MAX_RETAINED_REVISIONS = 2;
 const CONNECT_TIMEOUT_MS = 15_000;
+const PEER_LOOKUP_TIMEOUT_MS = 30_000;
 
 export interface TelegramDbCredentials {
   apiId: number;
@@ -75,6 +77,25 @@ export interface TelegramStorageTransport {
   diagnoseConnection?(): Promise<TelegramDiagnosisReport>;
 }
 
+export function extractTelegramUsernameTarget(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const linkMatch = trimmed.match(
+    /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z0-9_]{3,64})\/?(?:\?.*)?$/i,
+  );
+  if (linkMatch?.[1]) {
+    return linkMatch[1];
+  }
+
+  const withoutAt = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+  if (/^[a-zA-Z][a-zA-Z0-9_]{2,63}$/.test(withoutAt)) {
+    return withoutAt;
+  }
+
+  return null;
+}
+
 export function parseTelegramPeerTarget(raw: string): EntityLike {
   const trimmed = raw.trim() || DEFAULT_TELEGRAM_DB_PEER;
   const lower = trimmed.toLowerCase();
@@ -86,6 +107,10 @@ export function parseTelegramPeerTarget(raw: string): EntityLike {
     if (parsed !== undefined) {
       return parsed;
     }
+  }
+  const username = extractTelegramUsernameTarget(trimmed);
+  if (username) {
+    return username;
   }
   return trimmed;
 }
@@ -355,13 +380,17 @@ export function matchEntityForPeerTarget(
     'username' in entity && typeof (entity as { username?: unknown }).username === 'string'
       ? (entity as { username: string }).username.toLowerCase()
       : '';
+  const targetUsername = extractTelegramUsernameTarget(normalizedTarget)?.toLowerCase() ?? '';
 
   const isMatch =
     (entityPeerId !== '' && entityPeerId === normalizedTarget) ||
     (strippedChannelId !== '' && rawId === strippedChannelId && !(entity instanceof Api.User)) ||
     (strippedGroupId !== '' && rawId === strippedGroupId && entity instanceof Api.Chat) ||
     (rawId !== '' && rawId === normalizedTarget) ||
-    (username !== '' && (lowerTarget === username || lowerTarget === `@${username}`));
+    (username !== '' &&
+      (lowerTarget === username ||
+        lowerTarget === `@${username}` ||
+        (targetUsername !== '' && targetUsername === username)));
 
   if (!isMatch) return null;
 
@@ -377,6 +406,62 @@ export function matchEntityForPeerTarget(
   } catch {
     return null;
   }
+}
+
+export function selectPeerFromResolvedUsername(
+  resolved: {
+    peer?: Api.TypePeer;
+    chats?: Api.TypeChat[];
+    users?: Api.TypeUser[];
+  },
+  rawPeer: string,
+  expectedUsername?: string,
+): {
+  matchedPeer: Api.TypeInputPeer | null;
+  channelPeer: Api.TypeInputPeer | null;
+} {
+  const entities = [...(resolved.chats ?? []), ...(resolved.users ?? [])];
+  for (const entity of entities) {
+    const matched = matchEntityForPeerTarget(entity, rawPeer);
+    if (matched) {
+      return { matchedPeer: matched, channelPeer: matched };
+    }
+  }
+
+  let resolvedPeerId = '';
+  if (resolved.peer) {
+    try {
+      resolvedPeerId = utils.getPeerId(resolved.peer);
+    } catch {
+      resolvedPeerId = '';
+    }
+  }
+  const cleanExpected = expectedUsername?.replace(/^@/, '').toLowerCase() ?? '';
+
+  for (const chat of resolved.chats ?? []) {
+    if (chat instanceof Api.ChatEmpty || chat instanceof Api.ChatForbidden) continue;
+    let chatPeerId = '';
+    try {
+      chatPeerId = utils.getPeerId(chat as never);
+    } catch {
+      chatPeerId = '';
+    }
+    const chatUsername =
+      'username' in chat && typeof chat.username === 'string' ? chat.username.toLowerCase() : '';
+    const matchesResolved =
+      (resolvedPeerId !== '' && chatPeerId === resolvedPeerId) ||
+      (cleanExpected !== '' && chatUsername === cleanExpected);
+    if (!matchesResolved) continue;
+
+    try {
+      const inputPeer = utils.getInputPeer(chat as never);
+      return { matchedPeer: null, channelPeer: inputPeer };
+    } catch {
+      // Skip min/incomplete entities
+    }
+  }
+
+  return { matchedPeer: null, channelPeer: null };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -426,8 +511,8 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     scannedArchivedDialogs: number;
   }> {
     const folders: Array<{ folderId: number | undefined; maxPages: number; archived: boolean }> = [
-      { folderId: undefined, maxPages: 8, archived: false },
-      { folderId: 1, maxPages: 4, archived: true },
+      { folderId: undefined, maxPages: 50, archived: false },
+      { folderId: 1, maxPages: 20, archived: true },
     ];
     let scannedActiveDialogs = 0;
     let scannedArchivedDialogs = 0;
@@ -580,6 +665,26 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     };
   }
 
+  private async resolveUsernameCandidate(
+    client: TelegramClient,
+    username: string,
+    rawPeer: string,
+  ): Promise<{
+    matchedPeer: Api.TypeInputPeer | null;
+    channelPeer: Api.TypeInputPeer | null;
+  }> {
+    const clean = extractTelegramUsernameTarget(username) ?? username.replace(/^@/, '').trim();
+    if (!clean) {
+      return { matchedPeer: null, channelPeer: null };
+    }
+    const resolved = await client.invoke(
+      new Api.contacts.ResolveUsername({
+        username: clean,
+      }),
+    );
+    return selectPeerFromResolvedUsername(resolved, rawPeer, clean);
+  }
+
   private async resolveTargetPeerWithStats(client: TelegramClient): Promise<{
     peer: EntityLike;
     scannedActiveDialogs: number;
@@ -624,8 +729,24 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       // Cold-start StringSession has no cached accessHash yet
     }
 
-    // Username or invite targets can be resolved directly via Telegram's contacts resolver
+    // Username or t.me link targets can be resolved directly via Telegram's contacts resolver
     if (typeof parsedTarget === 'string') {
+      try {
+        const direct = await this.resolveUsernameCandidate(client, parsedTarget, parsedTarget);
+        const directPeer = direct.matchedPeer ?? direct.channelPeer;
+        if (directPeer) {
+          this.cachedInputPeer = directPeer;
+          return {
+            peer: directPeer,
+            scannedActiveDialogs: 0,
+            scannedArchivedDialogs: 0,
+            source: 'username',
+          };
+        }
+      } catch {
+        // Fall through to GramJS getInputEntity
+      }
+
       const resolved = await client.getInputEntity(parsedTarget);
       this.cachedInputPeer = resolved;
       return {
@@ -634,6 +755,31 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
         scannedArchivedDialogs: 0,
         source: 'username',
       };
+    }
+
+    // For the default storage channel (-1004327844302), try resolving its public handle (@paraddb)
+    // directly so accounts with 800+ dialogs or cold caches resolve immediately without a full scan.
+    let publicFallbackChannel: Api.TypeInputPeer | null = null;
+    if (rawPeer === DEFAULT_TELEGRAM_DB_PEER) {
+      try {
+        const byUsername = await this.resolveUsernameCandidate(
+          client,
+          DEFAULT_TELEGRAM_DB_USERNAME,
+          rawPeer,
+        );
+        if (byUsername.matchedPeer) {
+          this.cachedInputPeer = byUsername.matchedPeer;
+          return {
+            peer: byUsername.matchedPeer,
+            scannedActiveDialogs: 0,
+            scannedArchivedDialogs: 0,
+            source: 'username',
+          };
+        }
+        publicFallbackChannel = byUsername.channelPeer;
+      } catch {
+        // Continue to full dialog scan if public username resolution is unavailable
+      }
     }
 
     // Numeric peer (channel/supergroup/chat): scan raw dialogs directly across active + archived folders
@@ -658,6 +804,15 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
         source: 'direct_rpc',
       };
     } catch {
+      if (publicFallbackChannel) {
+        this.cachedInputPeer = publicFallbackChannel;
+        return {
+          peer: publicFallbackChannel,
+          scannedActiveDialogs: scan.scannedActiveDialogs,
+          scannedArchivedDialogs: scan.scannedArchivedDialogs,
+          source: 'username',
+        };
+      }
       const err = new Error(
         `PEER_NOT_FOUND: Target channel was not found after scanning ${scan.scannedActiveDialogs} active and ${scan.scannedArchivedDialogs} archived dialogs.`,
       );
@@ -844,7 +999,7 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       try {
         const resolved = await withTimeout(
           this.resolveTargetPeerWithStats(client),
-          12_000,
+          PEER_LOOKUP_TIMEOUT_MS,
           'Target peer lookup',
         );
         resolvedPeer = resolved.peer;

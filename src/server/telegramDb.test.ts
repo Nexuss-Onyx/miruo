@@ -5,13 +5,16 @@ import {
   classifyTelegramError,
   decodeSnapshotBuffer,
   DEFAULT_TELEGRAM_DB_PEER,
+  DEFAULT_TELEGRAM_DB_USERNAME,
   encodeSnapshotBuffer,
+  extractTelegramUsernameTarget,
   getTelegramDbCredentials,
   inspectTelegramEnvConfig,
   matchEntityForPeerTarget,
   parseTelegramCaptionMeta,
   parseTelegramPeerTarget,
   sanitizeTelegramError,
+  selectPeerFromResolvedUsername,
   TelegramCloudDatabase,
   type TelegramStorageListing,
   type TelegramStorageTransport,
@@ -317,6 +320,85 @@ test('matchEntityForPeerTarget resolves private Channel, migrated Chat, and safe
   assert.equal(migratedResolved.channelId.toString(), '4327844302');
 
   assert.equal(matchEntityForPeerTarget(new Api.ChatEmpty({ id: returnBigInt('1') }), '-1004327844302'), null);
+});
+
+test('public channel username normalization and resolved peer selection handle t.me/paraddb', () => {
+  assert.equal(DEFAULT_TELEGRAM_DB_USERNAME, 'paraddb');
+  assert.equal(extractTelegramUsernameTarget('https://t.me/paraddb'), 'paraddb');
+  assert.equal(extractTelegramUsernameTarget('t.me/paraddb/'), 'paraddb');
+  assert.equal(extractTelegramUsernameTarget('@paraddb'), 'paraddb');
+  assert.equal(extractTelegramUsernameTarget('-1004327844302'), null);
+
+  assert.equal(parseTelegramPeerTarget('https://t.me/paraddb'), 'paraddb');
+  assert.equal(parseTelegramPeerTarget('t.me/paraddb'), 'paraddb');
+  assert.equal(parseTelegramPeerTarget('@paraddb'), 'paraddb');
+
+  const exactChannel = new Api.Channel({
+    id: returnBigInt('4327844302'),
+    title: 'Paradox Storage',
+    username: 'paraddb',
+    photo: new Api.ChatPhotoEmpty(),
+    date: 1700000000,
+    accessHash: returnBigInt('112233445566'),
+  });
+
+  const matchedLink = matchEntityForPeerTarget(exactChannel, 'https://t.me/paraddb');
+  assert.ok(matchedLink instanceof Api.InputPeerChannel);
+  assert.equal(matchedLink.channelId.toString(), '4327844302');
+
+  const exactSelection = selectPeerFromResolvedUsername(
+    {
+      peer: new Api.PeerChannel({ channelId: returnBigInt('4327844302') }),
+      chats: [exactChannel],
+      users: [],
+    },
+    DEFAULT_TELEGRAM_DB_PEER,
+    DEFAULT_TELEGRAM_DB_USERNAME,
+  );
+  assert.ok(exactSelection.matchedPeer instanceof Api.InputPeerChannel);
+  assert.equal(exactSelection.matchedPeer.channelId.toString(), '4327844302');
+
+  const altChannel = new Api.Channel({
+    id: returnBigInt('9876543210'),
+    title: 'Paradox Storage',
+    username: 'paraddb',
+    photo: new Api.ChatPhotoEmpty(),
+    date: 1700000000,
+    accessHash: returnBigInt('5544332211'),
+  });
+  const fallbackSelection = selectPeerFromResolvedUsername(
+    {
+      peer: new Api.PeerChannel({ channelId: returnBigInt('9876543210') }),
+      chats: [altChannel],
+      users: [],
+    },
+    DEFAULT_TELEGRAM_DB_PEER,
+    DEFAULT_TELEGRAM_DB_USERNAME,
+  );
+  assert.equal(fallbackSelection.matchedPeer, null);
+  assert.ok(fallbackSelection.channelPeer instanceof Api.InputPeerChannel);
+  assert.equal(fallbackSelection.channelPeer.channelId.toString(), '9876543210');
+
+  const minResolved = selectPeerFromResolvedUsername(
+    {
+      peer: new Api.PeerChannel({ channelId: returnBigInt('4327844302') }),
+      chats: [
+        new Api.Channel({
+          id: returnBigInt('4327844302'),
+          title: 'Paradox Storage',
+          username: 'paraddb',
+          photo: new Api.ChatPhotoEmpty(),
+          date: 1700000000,
+          min: true,
+        }),
+      ],
+      users: [],
+    },
+    DEFAULT_TELEGRAM_DB_PEER,
+    DEFAULT_TELEGRAM_DB_USERNAME,
+  );
+  assert.equal(minResolved.matchedPeer, null);
+  assert.equal(minResolved.channelPeer, null);
 });
 
 test('inspectTelegramEnvConfig detects missing vs invalid environment variables cleanly', () => {
