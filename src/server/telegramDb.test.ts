@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildTelegramCaptionMeta,
+  classifyTelegramError,
   decodeSnapshotBuffer,
   DEFAULT_TELEGRAM_DB_PEER,
   encodeSnapshotBuffer,
   getTelegramDbCredentials,
+  inspectTelegramEnvConfig,
   matchEntityForPeerTarget,
   parseTelegramCaptionMeta,
   parseTelegramPeerTarget,
@@ -228,7 +230,11 @@ test('sanitizeTelegramError never leaks credentials and translates known Telegra
     );
     assert.equal(
       sanitizeTelegramError(Object.assign(new Error('RPC'), { errorMessage: 'USER_BANNED_IN_CHANNEL' })),
-      'Unable to sync with Telegram cloud storage (USER_BANNED_IN_CHANNEL).',
+      'Telegram account lacks access to post in the storage channel.',
+    );
+    assert.equal(
+      sanitizeTelegramError(Object.assign(new Error('RPC'), { errorMessage: 'RPC_TEMP_FAILURE' })),
+      'Unable to sync with Telegram cloud storage (RPC_TEMP_FAILURE).',
     );
   } finally {
     if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
@@ -311,4 +317,139 @@ test('matchEntityForPeerTarget resolves private Channel, migrated Chat, and safe
   assert.equal(migratedResolved.channelId.toString(), '4327844302');
 
   assert.equal(matchEntityForPeerTarget(new Api.ChatEmpty({ id: returnBigInt('1') }), '-1004327844302'), null);
+});
+
+test('inspectTelegramEnvConfig detects missing vs invalid environment variables cleanly', () => {
+  const prevId = process.env.TELEGRAM_API_ID;
+  const prevHash = process.env.TELEGRAM_API_HASH;
+  const prevSession = process.env.TELEGRAM_SESSION;
+  const prevPeer = process.env.TELEGRAM_DB_PEER;
+
+  try {
+    delete process.env.TELEGRAM_API_ID;
+    delete process.env.TELEGRAM_API_HASH;
+    delete process.env.TELEGRAM_SESSION;
+    delete process.env.TELEGRAM_DB_PEER;
+
+    const missing = inspectTelegramEnvConfig();
+    assert.equal(missing.configured, false);
+    assert.equal(missing.valid, false);
+    assert.deepEqual(missing.missingVars, [
+      'TELEGRAM_API_ID',
+      'TELEGRAM_API_HASH',
+      'TELEGRAM_SESSION',
+    ]);
+    assert.equal(missing.targetPeer, DEFAULT_TELEGRAM_DB_PEER);
+
+    process.env.TELEGRAM_API_ID = 'not-a-number';
+    process.env.TELEGRAM_API_HASH = 'hash';
+    process.env.TELEGRAM_SESSION = 'sess';
+    const invalid = inspectTelegramEnvConfig();
+    assert.equal(invalid.configured, true);
+    assert.equal(invalid.valid, false);
+    assert.deepEqual(invalid.invalidVars, ['TELEGRAM_API_ID']);
+
+    process.env.TELEGRAM_API_ID = '123456';
+    const ok = inspectTelegramEnvConfig();
+    assert.equal(ok.configured, true);
+    assert.equal(ok.valid, true);
+    assert.deepEqual(ok.missingVars, []);
+    assert.deepEqual(ok.invalidVars, []);
+  } finally {
+    if (prevId === undefined) delete process.env.TELEGRAM_API_ID;
+    else process.env.TELEGRAM_API_ID = prevId;
+    if (prevHash === undefined) delete process.env.TELEGRAM_API_HASH;
+    else process.env.TELEGRAM_API_HASH = prevHash;
+    if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
+    else process.env.TELEGRAM_SESSION = prevSession;
+    if (prevPeer === undefined) delete process.env.TELEGRAM_DB_PEER;
+    else process.env.TELEGRAM_DB_PEER = prevPeer;
+  }
+});
+
+test('classifyTelegramError classifies RPC codes cleanly and redacts secrets', () => {
+  const prevHash = process.env.TELEGRAM_API_HASH;
+  const prevSession = process.env.TELEGRAM_SESSION;
+  process.env.TELEGRAM_API_HASH = 'secret_hash_abc';
+  process.env.TELEGRAM_SESSION = 'secret_sess_xyz';
+
+  try {
+    const dup = classifyTelegramError(new Error('AUTH_KEY_DUPLICATED with secret_sess_xyz'));
+    assert.equal(dup.errorCode, 'AUTH_EXPIRED');
+    assert.equal(dup.message.includes('secret_sess_xyz'), false);
+    assert.match(dup.recommendation, /another login/i);
+
+    const flood = classifyTelegramError(new Error('FLOOD_WAIT_45'));
+    assert.equal(flood.errorCode, 'FLOOD_WAIT');
+    assert.match(flood.recommendation, /45s/);
+
+    const net = classifyTelegramError(new Error('ECONNRESET while connecting'));
+    assert.equal(net.errorCode, 'NETWORK_ERROR');
+
+    const peer = classifyTelegramError(new Error('PEER_NOT_FOUND: missing after scan'));
+    assert.equal(peer.errorCode, 'PEER_NOT_FOUND');
+
+    const denied = classifyTelegramError(
+      Object.assign(new Error('Forbidden secret_hash_abc'), { errorMessage: 'CHAT_WRITE_FORBIDDEN' }),
+    );
+    assert.equal(denied.errorCode, 'ACCESS_DENIED');
+    assert.equal(denied.rpcCode, 'CHAT_WRITE_FORBIDDEN');
+    assert.equal(denied.message.includes('secret_hash_abc'), false);
+  } finally {
+    if (prevHash === undefined) delete process.env.TELEGRAM_API_HASH;
+    else process.env.TELEGRAM_API_HASH = prevHash;
+    if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
+    else process.env.TELEGRAM_SESSION = prevSession;
+  }
+});
+
+test('TelegramCloudDatabase.diagnose reports unconfigured, invalid config, transport failures, and healthy checks', async () => {
+  const prevId = process.env.TELEGRAM_API_ID;
+  const prevHash = process.env.TELEGRAM_API_HASH;
+  const prevSession = process.env.TELEGRAM_SESSION;
+
+  try {
+    delete process.env.TELEGRAM_API_ID;
+    delete process.env.TELEGRAM_API_HASH;
+    delete process.env.TELEGRAM_SESSION;
+
+    const unconfiguredDb = new TelegramCloudDatabase(() => null);
+    const unconfReport = await unconfiguredDb.diagnose();
+    assert.equal(unconfReport.ok, false);
+    assert.equal(unconfReport.configured, false);
+    assert.equal(unconfReport.errorCode, 'NOT_CONFIGURED');
+    assert.ok((unconfReport.missingVars?.length ?? 0) >= 3);
+
+    process.env.TELEGRAM_API_ID = 'abc';
+    process.env.TELEGRAM_API_HASH = 'hash';
+    process.env.TELEGRAM_SESSION = 'sess';
+    const invalidReport = await unconfiguredDb.diagnose();
+    assert.equal(invalidReport.ok, false);
+    assert.equal(invalidReport.errorCode, 'INVALID_CONFIG');
+
+    process.env.TELEGRAM_API_ID = '123456';
+    const failingMock = createMockTransport();
+    failingMock.transport.verifyConnection = async () => {
+      throw new Error('PEER_NOT_FOUND: missing');
+    };
+    const failingDb = new TelegramCloudDatabase(() => failingMock.transport);
+    const failReport = await failingDb.diagnose();
+    assert.equal(failReport.ok, false);
+    assert.equal(failReport.configured, true);
+    assert.equal(failReport.errorCode, 'PEER_NOT_FOUND');
+
+    const healthyMock = createMockTransport();
+    const healthyDb = new TelegramCloudDatabase(() => healthyMock.transport);
+    const okReport = await healthyDb.diagnose();
+    assert.equal(okReport.ok, true);
+    assert.equal(okReport.configured, true);
+    assert.equal(okReport.errorCode, null);
+  } finally {
+    if (prevId === undefined) delete process.env.TELEGRAM_API_ID;
+    else process.env.TELEGRAM_API_ID = prevId;
+    if (prevHash === undefined) delete process.env.TELEGRAM_API_HASH;
+    else process.env.TELEGRAM_API_HASH = prevHash;
+    if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
+    else process.env.TELEGRAM_SESSION = prevSession;
+  }
 });

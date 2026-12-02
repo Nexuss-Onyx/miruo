@@ -21,11 +21,15 @@ export async function GET(request: Request): Promise<Response> {
     }
 
     const verify = url.searchParams.get('verify') === '1';
-    const result = await getMiruoCloudSyncState({ verify });
+    const diagnose = url.searchParams.get('diagnose') === '1';
+    const result = await getMiruoCloudSyncState({ verify, diagnose });
     return Response.json(result, { status: 200 });
   } catch (err) {
     if (err instanceof ApiHttpError) {
-      return Response.json({ error: err.message }, { status: err.status });
+      return Response.json(
+        { error: err.message, ...(err.details ?? {}) },
+        { status: err.status },
+      );
     }
     const message = err instanceof Error ? err.message : 'Unable to read cloud sync state.';
     return Response.json({ error: message }, { status: 502 });
@@ -58,7 +62,10 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json(result, { status: 200 });
   } catch (err) {
     if (err instanceof ApiHttpError) {
-      return Response.json({ error: err.message }, { status: err.status });
+      return Response.json(
+        { error: err.message, ...(err.details ?? {}) },
+        { status: err.status },
+      );
     }
     const message = err instanceof Error ? err.message : 'Unable to sync background memory.';
     return Response.json({ error: message }, { status: 502 });

@@ -33,16 +33,33 @@ import {
   hasMeaningfulCloudState,
   mergeCloudSnapshots,
   sanitizeCloudSnapshot,
+  type CloudSyncDiagnosticErrorCode,
   type MiruoCloudSectionTimestamps,
   type MiruoCloudSnapshot,
   type MiruoCloudSyncMeta,
+  type TelegramDiagnosisReport,
 } from './cloudSyncModel.js';
 
 const MEMORY_SNAPSHOT_STORAGE_KEY = 'miruo_v2_memory_v1';
 const PUE_STORAGE_KEY = 'miruo_v3_pue_v1';
 const MIRUO_COMPOSIO_USER_ID_KEY = 'miruo_composio_user_id_v1';
+const REQUEST_TIMEOUT_MS = 20_000;
 
 export type CloudSyncSectionName = keyof MiruoCloudSectionTimestamps;
+
+export type CloudSyncUiStatus = 'syncing' | 'synced' | 'unconfigured' | 'error';
+
+export interface CloudSyncClientStatus {
+  status: CloudSyncUiStatus;
+  configured: boolean | null;
+  lastSyncedAt: number;
+  lastError: string | null;
+  errorCode: CloudSyncDiagnosticErrorCode | null;
+  rpcCode: string | null;
+  recommendation: string | null;
+  diagnosis: TelegramDiagnosisReport | null;
+  isDiagnosing: boolean;
+}
 
 export interface CloudSyncHydrationUpdate {
   messages?: ChatMessage[];
@@ -56,9 +73,11 @@ export interface CloudSyncControllerOptions {
   fetchImpl?: typeof fetch;
   debounceMs?: number;
   retryDelaysMs?: number[];
+  requestTimeoutMs?: number;
   onHydrate?: (update: CloudSyncHydrationUpdate) => void;
   onVerifiedFailure?: (message: string) => void;
   onSyncRecovered?: () => void;
+  onStatusChange?: (status: CloudSyncClientStatus) => void;
 }
 
 interface PullApiResponse {
@@ -68,6 +87,10 @@ interface PullApiResponse {
   rev?: number;
   hash?: string;
   error?: string;
+  errorCode?: CloudSyncDiagnosticErrorCode;
+  rpcCode?: string | null;
+  recommendation?: string;
+  diagnosis?: TelegramDiagnosisReport;
 }
 
 interface PushApiResponse {
@@ -78,11 +101,88 @@ interface PushApiResponse {
   rev?: number;
   hash?: string;
   error?: string;
+  errorCode?: CloudSyncDiagnosticErrorCode;
+  rpcCode?: string | null;
+  recommendation?: string;
+}
+
+class CloudSyncHttpError extends Error {
+  public readonly statusCode: number;
+  public readonly errorCode?: CloudSyncDiagnosticErrorCode;
+  public readonly rpcCode?: string | null;
+  public readonly recommendation?: string;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    details?: {
+      errorCode?: CloudSyncDiagnosticErrorCode;
+      rpcCode?: string | null;
+      recommendation?: string;
+    },
+  ) {
+    super(message);
+    this.name = 'CloudSyncHttpError';
+    this.statusCode = statusCode;
+    this.errorCode = details?.errorCode;
+    this.rpcCode = details?.rpcCode ?? null;
+    this.recommendation = details?.recommendation;
+  }
 }
 
 function sleep(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isAbortOrTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name) : '';
+  const message = err instanceof Error ? err.message : '';
+  return name === 'AbortError' || /abort|timed?\s*out/i.test(message);
+}
+
+function extractClientErrorMeta(err: unknown): {
+  message: string;
+  errorCode: CloudSyncDiagnosticErrorCode;
+  rpcCode: string | null;
+  recommendation: string;
+} {
+  if (err instanceof CloudSyncHttpError) {
+    const code =
+      err.errorCode ??
+      (err.statusCode === 504 || err.statusCode === 408
+        ? 'TIMEOUT'
+        : err.statusCode >= 500
+          ? 'NETWORK_ERROR'
+          : 'UNKNOWN');
+    return {
+      message: err.message,
+      errorCode: code,
+      rpcCode: err.rpcCode ?? null,
+      recommendation:
+        err.recommendation ||
+        (code === 'TIMEOUT'
+          ? 'The server sync request timed out. Run Deep Diagnosis to pinpoint which Telegram step stalled.'
+          : 'Run Deep Diagnosis to inspect Telegram connectivity and channel access.'),
+    };
+  }
+  if (isAbortOrTimeoutError(err)) {
+    return {
+      message: 'Cloud sync request timed out before the server responded.',
+      errorCode: 'TIMEOUT',
+      rpcCode: null,
+      recommendation: 'Check network stability or Telegram datacenter latency, then retry sync.',
+    };
+  }
+  const msg = err instanceof Error ? err.message : 'Unable to reach cloud sync endpoint.';
+  return {
+    message: msg,
+    errorCode: 'NETWORK_ERROR',
+    rpcCode: null,
+    recommendation:
+      'Verify your internet connection and confirm the /api/cloud-sync endpoint is reachable.',
+  };
 }
 
 export function readCloudSyncMeta(): MiruoCloudSyncMeta {
@@ -338,9 +438,11 @@ export class CloudSyncController {
   private readonly fetchImpl: typeof fetch;
   private readonly debounceMs: number;
   private readonly retryDelaysMs: number[];
+  private readonly requestTimeoutMs: number;
   private readonly onHydrate?: (update: CloudSyncHydrationUpdate) => void;
   private readonly onVerifiedFailure?: (message: string) => void;
   private readonly onSyncRecovered?: () => void;
+  private readonly onStatusChange?: (status: CloudSyncClientStatus) => void;
 
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private isConfigured: boolean | null = null;
@@ -349,15 +451,101 @@ export class CloudSyncController {
   private inFlight: Promise<void> | null = null;
   private disposed = false;
 
+  private uiStatus: CloudSyncUiStatus = 'syncing';
+  private lastSyncedAt: number;
+  private lastError: string | null = null;
+  private errorCode: CloudSyncDiagnosticErrorCode | null = null;
+  private rpcCode: string | null = null;
+  private recommendation: string | null = null;
+  private diagnosis: TelegramDiagnosisReport | null = null;
+  private isDiagnosing = false;
+
   constructor(options: CloudSyncControllerOptions = {}) {
     this.fetchImpl =
       options.fetchImpl ??
       ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
     this.debounceMs = options.debounceMs ?? 2000;
     this.retryDelaysMs = options.retryDelaysMs ?? [2500, 6000];
+    this.requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
     this.onHydrate = options.onHydrate;
     this.onVerifiedFailure = options.onVerifiedFailure;
     this.onSyncRecovered = options.onSyncRecovered;
+    this.onStatusChange = options.onStatusChange;
+    this.lastSyncedAt = readCloudSyncMeta().lastSyncedAt || 0;
+  }
+
+  public getStatus(): CloudSyncClientStatus {
+    return {
+      status: this.uiStatus,
+      configured: this.isConfigured,
+      lastSyncedAt: this.lastSyncedAt,
+      lastError: this.lastError,
+      errorCode: this.errorCode,
+      rpcCode: this.rpcCode,
+      recommendation: this.recommendation,
+      diagnosis: this.diagnosis,
+      isDiagnosing: this.isDiagnosing,
+    };
+  }
+
+  private emitStatus(): void {
+    if (this.disposed) return;
+    this.onStatusChange?.(this.getStatus());
+  }
+
+  private async fetchJsonSafe<T extends object>(
+    url: string,
+    init: RequestInit = {},
+  ): Promise<{ res: Response; body: T }> {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId =
+      controller && this.requestTimeoutMs > 0
+        ? setTimeout(() => controller.abort(), this.requestTimeoutMs)
+        : null;
+
+    try {
+      const res = await this.fetchImpl(url, {
+        ...init,
+        signal: init.signal ?? controller?.signal,
+      });
+      const rawText = await res.text().catch(() => '');
+      let parsed: Record<string, unknown> = {};
+      if (rawText.trim()) {
+        try {
+          const json: unknown = JSON.parse(rawText);
+          if (json && typeof json === 'object' && !Array.isArray(json)) {
+            parsed = json as Record<string, unknown>;
+          }
+        } catch {
+          // Non-JSON proxy/gateway response (e.g. HTML 502/504 page)
+          parsed = {};
+        }
+      }
+
+      if (!res.ok) {
+        const errorMsg =
+          typeof parsed.error === 'string' && parsed.error.trim()
+            ? parsed.error.trim()
+            : res.status === 504
+              ? 'Server sync request timed out (HTTP 504).'
+              : `Cloud sync failed (HTTP ${res.status}).`;
+        throw new CloudSyncHttpError(errorMsg, res.status, {
+          errorCode:
+            typeof parsed.errorCode === 'string'
+              ? (parsed.errorCode as CloudSyncDiagnosticErrorCode)
+              : undefined,
+          rpcCode: typeof parsed.rpcCode === 'string' ? parsed.rpcCode : null,
+          recommendation:
+            typeof parsed.recommendation === 'string' ? parsed.recommendation : undefined,
+        });
+      }
+
+      return { res, body: parsed as T };
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+    }
   }
 
   public markSectionDirty(section: CloudSyncSectionName): void {
@@ -383,15 +571,14 @@ export class CloudSyncController {
   public async hydrateFromCloud(): Promise<void> {
     if (this.disposed) return;
     const run = async () => {
+      this.uiStatus = 'syncing';
+      this.emitStatus();
+
       const pullResult = await this.runWithRetries<PullApiResponse>(async () => {
-        const res = await this.fetchImpl('/api/cloud-sync', {
+        const { body } = await this.fetchJsonSafe<PullApiResponse>('/api/cloud-sync', {
           method: 'GET',
           headers: { Accept: 'application/json' },
         });
-        const body = (await res.json().catch(() => ({}))) as PullApiResponse;
-        if (!res.ok) {
-          throw new Error(body.error || `HTTP ${res.status}`);
-        }
         return body;
       });
 
@@ -401,6 +588,9 @@ export class CloudSyncController {
 
       if (pullResult.configured === false) {
         this.isConfigured = false;
+        this.clearFailureState();
+        this.uiStatus = 'unconfigured';
+        this.emitStatus();
         return;
       }
 
@@ -414,7 +604,10 @@ export class CloudSyncController {
         if (hasMeaningfulCloudState(local)) {
           this.isDirty = true;
           await this.executePushInternal();
+          return;
         }
+        this.uiStatus = 'synced';
+        this.emitStatus();
         return;
       }
 
@@ -440,11 +633,15 @@ export class CloudSyncController {
         this.isDirty = true;
         await this.executePushInternal();
       } else {
+        const now = Date.now();
         const meta = readCloudSyncMeta();
         meta.lastSyncedHash = mergedHash;
-        meta.lastSyncedAt = Date.now();
+        meta.lastSyncedAt = now;
         writeCloudSyncMeta(meta);
+        this.lastSyncedAt = now;
         this.isDirty = false;
+        this.uiStatus = 'synced';
+        this.emitStatus();
       }
     };
 
@@ -478,9 +675,11 @@ export class CloudSyncController {
           body: JSON.stringify({ snapshot: compact }),
         });
         if (res.ok) {
+          const now = Date.now();
           meta.lastSyncedHash = compactHash;
-          meta.lastSyncedAt = Date.now();
+          meta.lastSyncedAt = now;
           writeCloudSyncMeta(meta);
+          this.lastSyncedAt = now;
           this.isDirty = false;
         }
       } catch {
@@ -512,19 +711,22 @@ export class CloudSyncController {
       currentMeta.lastSyncedHash &&
       currentMeta.lastSyncedHash === latestHash
     ) {
+      if (this.uiStatus === 'syncing') {
+        this.uiStatus = 'synced';
+        this.emitStatus();
+      }
       return;
     }
 
+    this.uiStatus = 'syncing';
+    this.emitStatus();
+
     const pushResult = await this.runWithRetries<PushApiResponse>(async () => {
-      const res = await this.fetchImpl('/api/cloud-sync', {
+      const { body } = await this.fetchJsonSafe<PushApiResponse>('/api/cloud-sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ snapshot: latestCompact }),
       });
-      const body = (await res.json().catch(() => ({}))) as PushApiResponse;
-      if (!res.ok) {
-        throw new Error(body.error || `HTTP ${res.status}`);
-      }
       return body;
     });
 
@@ -534,6 +736,9 @@ export class CloudSyncController {
 
     if (pushResult.configured === false) {
       this.isConfigured = false;
+      this.clearFailureState();
+      this.uiStatus = 'unconfigured';
+      this.emitStatus();
       return;
     }
 
@@ -562,10 +767,130 @@ export class CloudSyncController {
       }
     }
 
+    const now = Date.now();
     const updatedMeta = readCloudSyncMeta();
     updatedMeta.lastSyncedHash = pushResult.hash || latestHash;
-    updatedMeta.lastSyncedAt = Date.now();
+    updatedMeta.lastSyncedAt = now;
     writeCloudSyncMeta(updatedMeta);
+    this.lastSyncedAt = now;
+    this.uiStatus = 'synced';
+    this.emitStatus();
+  }
+
+  public async runDiagnosis(lastErr?: unknown): Promise<TelegramDiagnosisReport | null> {
+    if (this.disposed) return null;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineReport: TelegramDiagnosisReport = {
+        ok: false,
+        configured: this.isConfigured !== false,
+        checkedAt: Date.now(),
+        targetPeer: 'configured',
+        errorCode: 'NETWORK_ERROR',
+        rpcCode: null,
+        summary: 'Browser appears offline — changes are saved locally.',
+        recommendation: 'Reconnect to the internet and retry cloud sync.',
+        checks: [
+          {
+            step: 'connect',
+            label: 'Browser network',
+            ok: false,
+            durationMs: 0,
+            detail: 'navigator.onLine is false.',
+          },
+        ],
+      };
+      this.diagnosis = offlineReport;
+      this.errorCode = 'NETWORK_ERROR';
+      this.lastError = offlineReport.summary;
+      this.recommendation = offlineReport.recommendation;
+      this.uiStatus = 'error';
+      this.emitStatus();
+      return offlineReport;
+    }
+
+    this.isDiagnosing = true;
+    this.emitStatus();
+
+    try {
+      const { body } = await this.fetchJsonSafe<PullApiResponse>('/api/cloud-sync?diagnose=1', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+
+      const report = body.diagnosis ?? null;
+      if (report) {
+        this.diagnosis = report;
+        if (!report.configured) {
+          this.isConfigured = false;
+          this.errorCode = report.errorCode;
+          this.rpcCode = report.rpcCode ?? null;
+          this.lastError = report.summary;
+          this.recommendation = report.recommendation;
+          this.uiStatus = 'unconfigured';
+        } else if (report.ok) {
+          this.isConfigured = true;
+          this.lastError = null;
+          this.errorCode = null;
+          this.rpcCode = null;
+          this.recommendation = null;
+          if (this.uiStatus !== 'error') {
+            this.uiStatus = 'synced';
+          }
+        } else {
+          this.isConfigured = true;
+          this.errorCode = report.errorCode;
+          this.rpcCode = report.rpcCode ?? null;
+          this.lastError = report.summary;
+          this.recommendation = report.recommendation;
+          this.uiStatus = 'error';
+        }
+        return report;
+      }
+
+      throw new Error('Server returned an empty diagnosis report.');
+    } catch (err) {
+      const errMeta = extractClientErrorMeta(lastErr ?? err);
+      const diagMeta = extractClientErrorMeta(err);
+      const fallback: TelegramDiagnosisReport = {
+        ok: false,
+        configured: this.isConfigured !== false,
+        checkedAt: Date.now(),
+        targetPeer: 'configured',
+        errorCode: errMeta.errorCode,
+        rpcCode: errMeta.rpcCode,
+        summary: errMeta.message,
+        recommendation: errMeta.recommendation,
+        checks: [
+          {
+            step: 'connect',
+            label: 'Diagnostic endpoint (/api/cloud-sync?diagnose=1)',
+            ok: false,
+            durationMs: 0,
+            detail: diagMeta.message,
+          },
+        ],
+      };
+      this.diagnosis = fallback;
+      this.errorCode = fallback.errorCode;
+      this.rpcCode = fallback.rpcCode ?? null;
+      this.lastError = fallback.summary;
+      this.recommendation = fallback.recommendation;
+      this.uiStatus = 'error';
+      return fallback;
+    } finally {
+      this.isDiagnosing = false;
+      this.emitStatus();
+    }
+  }
+
+  public async retrySync(): Promise<void> {
+    if (this.disposed) return;
+    this.isConfigured = null;
+    await this.hydrateFromCloud();
+    if (!this.disposed && this.isDirty && this.isConfigured === true) {
+      await this.pushNow();
+    }
   }
 
   public dispose(): void {
@@ -577,7 +902,13 @@ export class CloudSyncController {
   }
 
   private clearFailureState(): void {
-    if (this.failureToastEmitted) {
+    const hadWarning = this.failureToastEmitted || this.lastError !== null;
+    this.failureToastEmitted = false;
+    this.lastError = null;
+    this.errorCode = null;
+    this.rpcCode = null;
+    this.recommendation = null;
+    if (hadWarning) {
       this.onSyncRecovered?.();
     }
   }
@@ -602,35 +933,54 @@ export class CloudSyncController {
     return null;
   }
 
-  private async verifyAndReportFailureIfNeeded(_lastErr: unknown): Promise<void> {
-    if (this.disposed || this.failureToastEmitted || this.isConfigured === false) {
+  private async verifyAndReportFailureIfNeeded(lastErr: unknown): Promise<void> {
+    if (this.disposed || this.isConfigured === false) {
       return;
     }
+
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      await this.runDiagnosis(lastErr);
       return;
     }
 
+    let verifyErr: unknown = lastErr;
     try {
-      const verifyRes = await this.fetchImpl('/api/cloud-sync?verify=1', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      const verifyBody = (await verifyRes.json().catch(() => ({}))) as PullApiResponse;
-      if (verifyRes.ok && verifyBody.configured === false) {
+      const { body: verifyBody } = await this.fetchJsonSafe<PullApiResponse>(
+        '/api/cloud-sync?verify=1',
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        },
+      );
+      if (verifyBody.configured === false) {
         this.isConfigured = false;
+        this.clearFailureState();
+        this.uiStatus = 'unconfigured';
+        this.emitStatus();
         return;
       }
-      if (verifyRes.ok) {
-        // Verification succeeded — transient blip, do not alarm user
-        return;
-      }
-    } catch {
-      // Verification probe also failed — confirmed failure
+      // Verification succeeded — transient blip, do not alarm user
+      this.uiStatus = 'synced';
+      this.emitStatus();
+      return;
+    } catch (err) {
+      verifyErr = err;
     }
 
-    if (!this.failureToastEmitted && !this.disposed) {
+    const info = extractClientErrorMeta(verifyErr);
+    this.errorCode = info.errorCode;
+    this.rpcCode = info.rpcCode;
+    this.lastError = info.message;
+    this.recommendation = info.recommendation;
+    this.uiStatus = 'error';
+    this.emitStatus();
+
+    const shouldToast = !this.failureToastEmitted;
+    if (shouldToast && !this.disposed) {
       this.failureToastEmitted = true;
       this.onVerifiedFailure?.('Cloud sync unavailable — changes are saved locally.');
     }
+
+    await this.runDiagnosis(verifyErr);
   }
 }

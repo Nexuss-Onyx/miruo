@@ -39,13 +39,14 @@ import {
   type AgentToolSession,
 } from './composioServer.js';
 import {
+  classifyTelegramError,
   globalTelegramDb,
   isTelegramDbConfigured,
-  sanitizeTelegramError,
 } from './telegramDb.js';
 import {
   sanitizeCloudSnapshot,
   type MiruoCloudSnapshot,
+  type TelegramDiagnosisReport,
 } from '../utils/cloudSyncModel.js';
 
 export interface IncomingAttachment {
@@ -184,10 +185,12 @@ export interface LiveModelCandidate {
 
 export class ApiHttpError extends Error {
   public readonly status: number;
+  public readonly details?: Record<string, unknown>;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -1692,13 +1695,29 @@ export interface CloudSyncRequestBody {
   snapshot?: unknown;
 }
 
-export async function getMiruoCloudSyncState(options?: { verify?: boolean }): Promise<{
-  ok: true;
+export async function getMiruoCloudSyncState(options?: {
+  verify?: boolean;
+  diagnose?: boolean;
+}): Promise<{
+  ok: boolean;
   configured: boolean;
   snapshot: MiruoCloudSnapshot | null;
   rev: number;
   hash: string;
+  diagnosis?: TelegramDiagnosisReport;
 }> {
+  if (options?.diagnose) {
+    const diagnosis = await globalTelegramDb.diagnose();
+    return {
+      ok: diagnosis.ok,
+      configured: diagnosis.configured,
+      snapshot: null,
+      rev: 0,
+      hash: '',
+      diagnosis,
+    };
+  }
+
   if (!isTelegramDbConfigured()) {
     return {
       ok: true,
@@ -1712,7 +1731,10 @@ export async function getMiruoCloudSyncState(options?: { verify?: boolean }): Pr
     if (options?.verify) {
       const check = await globalTelegramDb.verify();
       if (!check.ok) {
-        throw new ApiHttpError(502, 'Telegram session is not authorized.');
+        throw new ApiHttpError(502, 'Telegram session is not authorized.', {
+          errorCode: 'AUTH_EXPIRED',
+          recommendation: 'Generate a fresh StringSession for TELEGRAM_SESSION.',
+        });
       }
       return {
         ok: true,
@@ -1732,7 +1754,12 @@ export async function getMiruoCloudSyncState(options?: { verify?: boolean }): Pr
     };
   } catch (err) {
     if (err instanceof ApiHttpError) throw err;
-    throw new ApiHttpError(502, sanitizeTelegramError(err));
+    const info = classifyTelegramError(err);
+    throw new ApiHttpError(502, info.message, {
+      errorCode: info.errorCode,
+      rpcCode: info.rpcCode,
+      recommendation: info.recommendation,
+    });
   }
 }
 
@@ -1776,7 +1803,12 @@ export async function syncMiruoCloudState(body: CloudSyncRequestBody | unknown =
     };
   } catch (err) {
     if (err instanceof ApiHttpError) throw err;
-    throw new ApiHttpError(502, sanitizeTelegramError(err));
+    const info = classifyTelegramError(err);
+    throw new ApiHttpError(502, info.message, {
+      errorCode: info.errorCode,
+      rpcCode: info.rpcCode,
+      recommendation: info.recommendation,
+    });
   }
 }
 

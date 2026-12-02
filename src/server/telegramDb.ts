@@ -10,7 +10,10 @@ import {
   computeCloudSnapshotHash,
   mergeCloudSnapshots,
   sanitizeCloudSnapshot,
+  type CloudSyncDiagnosticErrorCode,
   type MiruoCloudSnapshot,
+  type TelegramDiagnosisReport,
+  type TelegramDiagnosticCheck,
 } from '../utils/cloudSyncModel.js';
 
 export const TELEGRAM_DB_TAG = '#MIRUO_DB_V1';
@@ -26,6 +29,21 @@ export interface TelegramDbCredentials {
   apiHash: string;
   session: string;
   peer: string;
+}
+
+export interface TelegramEnvInspection {
+  configured: boolean;
+  valid: boolean;
+  targetPeer: string;
+  missingVars: string[];
+  invalidVars: string[];
+}
+
+export interface TelegramErrorClassification {
+  errorCode: CloudSyncDiagnosticErrorCode;
+  rpcCode: string | null;
+  message: string;
+  recommendation: string;
 }
 
 export interface TelegramCaptionMeta {
@@ -54,6 +72,7 @@ export interface TelegramStorageTransport {
   }): Promise<{ messageId: number }>;
   deleteMessages(messageIds: number[]): Promise<void>;
   verifyConnection(): Promise<boolean>;
+  diagnoseConnection?(): Promise<TelegramDiagnosisReport>;
 }
 
 export function parseTelegramPeerTarget(raw: string): EntityLike {
@@ -71,26 +90,51 @@ export function parseTelegramPeerTarget(raw: string): EntityLike {
   return trimmed;
 }
 
-export function getTelegramDbCredentials(): TelegramDbCredentials | null {
+export function inspectTelegramEnvConfig(): TelegramEnvInspection {
   const apiIdRaw = process.env.TELEGRAM_API_ID?.trim() ?? '';
   const apiHash = process.env.TELEGRAM_API_HASH?.trim() ?? '';
   const session = process.env.TELEGRAM_SESSION?.trim() ?? '';
-  const peer = process.env.TELEGRAM_DB_PEER?.trim() || DEFAULT_TELEGRAM_DB_PEER;
+  const targetPeer = process.env.TELEGRAM_DB_PEER?.trim() || DEFAULT_TELEGRAM_DB_PEER;
 
-  if (!apiIdRaw || !apiHash || !session) {
-    return null;
+  const missingVars: string[] = [];
+  const invalidVars: string[] = [];
+
+  if (!apiIdRaw) {
+    missingVars.push('TELEGRAM_API_ID');
+  } else {
+    const parsedId = Number.parseInt(apiIdRaw, 10);
+    if (!Number.isFinite(parsedId) || parsedId <= 0 || String(parsedId) !== apiIdRaw) {
+      invalidVars.push('TELEGRAM_API_ID');
+    }
   }
 
-  const apiId = Number.parseInt(apiIdRaw, 10);
-  if (!Number.isFinite(apiId) || apiId <= 0 || String(apiId) !== apiIdRaw) {
-    return null;
+  if (!apiHash) {
+    missingVars.push('TELEGRAM_API_HASH');
+  }
+  if (!session) {
+    missingVars.push('TELEGRAM_SESSION');
   }
 
   return {
+    configured: missingVars.length === 0,
+    valid: missingVars.length === 0 && invalidVars.length === 0,
+    targetPeer,
+    missingVars,
+    invalidVars,
+  };
+}
+
+export function getTelegramDbCredentials(): TelegramDbCredentials | null {
+  const env = inspectTelegramEnvConfig();
+  if (!env.valid) {
+    return null;
+  }
+  const apiId = Number.parseInt(process.env.TELEGRAM_API_ID!.trim(), 10);
+  return {
     apiId,
-    apiHash,
-    session,
-    peer,
+    apiHash: process.env.TELEGRAM_API_HASH!.trim(),
+    session: process.env.TELEGRAM_SESSION!.trim(),
+    peer: env.targetPeer,
   };
 }
 
@@ -162,51 +206,119 @@ export function decodeSnapshotBuffer(payload: Buffer): MiruoCloudSnapshot | null
   }
 }
 
-export function sanitizeTelegramError(err: unknown): string {
-  const creds = getTelegramDbCredentials();
-  const rpcCode =
+function redactTelegramSecrets(rawMessage: string): string {
+  const apiHash = process.env.TELEGRAM_API_HASH?.trim();
+  const session = process.env.TELEGRAM_SESSION?.trim();
+  let redacted = rawMessage;
+  if (session) {
+    redacted = redacted.split(session).join('[REDACTED]');
+  }
+  if (apiHash) {
+    redacted = redacted.split(apiHash).join('[REDACTED]');
+  }
+  return redacted;
+}
+
+export function classifyTelegramError(err: unknown): TelegramErrorClassification {
+  const rawRpc =
     err &&
     typeof err === 'object' &&
     'errorMessage' in err &&
     typeof (err as { errorMessage?: unknown }).errorMessage === 'string'
       ? (err as { errorMessage: string }).errorMessage.trim()
       : '';
+  const rpcCode = rawRpc && /^[A-Z0-9_]{3,48}$/.test(rawRpc) ? rawRpc : null;
 
-  let message =
+  const rawMessage =
     err instanceof Error ? err.message : typeof err === 'string' ? err : 'Telegram sync error';
+  const message = redactTelegramSecrets(rawMessage);
+  const combined = `${rpcCode ?? ''} ${message}`;
 
-  if (creds?.session) {
-    message = message.split(creds.session).join('[REDACTED]');
-  }
-  if (creds?.apiHash) {
-    message = message.split(creds.apiHash).join('[REDACTED]');
-  }
-
-  const combined = `${rpcCode} ${message}`;
-
-  if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED/i.test(combined)) {
-    return 'Telegram session is invalid or expired.';
-  }
-  if (/FLOOD_WAIT/i.test(combined)) {
-    return 'Telegram rate limit reached; sync will retry automatically.';
-  }
-  if (/PEER_NOT_FOUND|Could not find the input entity/i.test(combined)) {
-    return 'Configured Telegram storage channel was not found for this account.';
-  }
   if (
-    /CHANNEL_PRIVATE|CHANNEL_INVALID|CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_DOCS_FORBIDDEN/i.test(
+    /AUTH_KEY_UNREGISTERED|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/i.test(
       combined,
     )
   ) {
-    return 'Telegram account lacks access to post in the storage channel.';
+    const isDuplicated = /AUTH_KEY_DUPLICATED/i.test(combined);
+    return {
+      errorCode: 'AUTH_EXPIRED',
+      rpcCode,
+      message: 'Telegram session is invalid or expired.',
+      recommendation: isDuplicated
+        ? 'Your TELEGRAM_SESSION was invalidated by another login or IP. Generate a fresh GramJS StringSession and update Vercel env vars.'
+        : 'Generate a new GramJS StringSession for TELEGRAM_SESSION and redeploy.',
+    };
+  }
+  if (/FLOOD_WAIT/i.test(combined)) {
+    const waitMatch = combined.match(/FLOOD_WAIT[_ ](\d+)/i);
+    const waitSeconds = waitMatch?.[1];
+    return {
+      errorCode: 'FLOOD_WAIT',
+      rpcCode,
+      message: 'Telegram rate limit reached; sync will retry automatically.',
+      recommendation: waitSeconds
+        ? `Telegram asked to wait ${waitSeconds}s before retrying. Changes remain saved locally and will retry automatically.`
+        : 'Telegram temporarily rate-limited requests. Changes remain saved locally and will retry automatically.',
+    };
+  }
+  if (/PEER_NOT_FOUND|Could not find the input entity/i.test(combined)) {
+    return {
+      errorCode: 'PEER_NOT_FOUND',
+      rpcCode: rpcCode ?? 'PEER_NOT_FOUND',
+      message: 'Configured Telegram storage channel was not found for this account.',
+      recommendation:
+        'Confirm the Telegram account used for TELEGRAM_SESSION is a member/admin of the target channel, verify the -100... channel ID, or set TELEGRAM_DB_PEER=me in Vercel to store in Saved Messages.',
+    };
+  }
+  if (
+    /CHANNEL_PRIVATE|CHANNEL_INVALID|CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_DOCS_FORBIDDEN|USER_BANNED_IN_CHANNEL|CHAT_RESTRICTED/i.test(
+      combined,
+    )
+  ) {
+    return {
+      errorCode: 'ACCESS_DENIED',
+      rpcCode,
+      message: 'Telegram account lacks access to post in the storage channel.',
+      recommendation:
+        'Grant the TELEGRAM_SESSION account admin permission to post and delete messages in the storage channel.',
+    };
   }
   if (/timeout/i.test(combined)) {
-    return 'Telegram connection timed out.';
+    return {
+      errorCode: 'TIMEOUT',
+      rpcCode,
+      message: 'Telegram connection timed out.',
+      recommendation:
+        'Check network reachability to Telegram MTProto servers and retry sync.',
+    };
   }
-  if (rpcCode && /^[A-Z0-9_]{3,48}$/.test(rpcCode)) {
-    return `Unable to sync with Telegram cloud storage (${rpcCode}).`;
+  if (/ECONNRESET|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|Not connected|Connection closed/i.test(combined)) {
+    return {
+      errorCode: 'NETWORK_ERROR',
+      rpcCode,
+      message: 'Network interruption while reaching Telegram.',
+      recommendation:
+        'Retry sync in a moment. If this persists, check Vercel function logs and Telegram MTProto connectivity.',
+    };
   }
-  return 'Unable to sync with Telegram cloud storage.';
+  if (rpcCode) {
+    return {
+      errorCode: 'UNKNOWN',
+      rpcCode,
+      message: `Unable to sync with Telegram cloud storage (${rpcCode}).`,
+      recommendation: `Telegram returned ${rpcCode}. Review channel membership and session configuration, then retry.`,
+    };
+  }
+  return {
+    errorCode: 'UNKNOWN',
+    rpcCode: null,
+    message: 'Unable to sync with Telegram cloud storage.',
+    recommendation: 'Run diagnosis or verify TELEGRAM_API_ID, TELEGRAM_API_HASH, and TELEGRAM_SESSION.',
+  };
+}
+
+export function sanitizeTelegramError(err: unknown): string {
+  return classifyTelegramError(err).message;
 }
 
 export function matchEntityForPeerTarget(
@@ -289,16 +401,38 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     this.creds = creds;
   }
 
+  private createFreshClient(): TelegramClient {
+    return new TelegramClient(
+      new StringSession(this.creds.session),
+      this.creds.apiId,
+      this.creds.apiHash,
+      {
+        connectionRetries: 2,
+        requestRetries: 2,
+        retryDelay: 500,
+        autoReconnect: false,
+        floodSleepThreshold: 10,
+        baseLogger: new Logger(LogLevel.NONE),
+      },
+    );
+  }
+
   private async scanRawDialogsForPeer(
     client: TelegramClient,
     rawPeer: string,
-  ): Promise<Api.TypeInputPeer | null> {
-    const folders: Array<{ folderId: number | undefined; maxPages: number }> = [
-      { folderId: undefined, maxPages: 8 },
-      { folderId: 1, maxPages: 4 },
+  ): Promise<{
+    peer: Api.TypeInputPeer | null;
+    scannedActiveDialogs: number;
+    scannedArchivedDialogs: number;
+  }> {
+    const folders: Array<{ folderId: number | undefined; maxPages: number; archived: boolean }> = [
+      { folderId: undefined, maxPages: 8, archived: false },
+      { folderId: 1, maxPages: 4, archived: true },
     ];
+    let scannedActiveDialogs = 0;
+    let scannedArchivedDialogs = 0;
 
-    for (const { folderId, maxPages } of folders) {
+    for (const { folderId, maxPages, archived } of folders) {
       let offsetDate = 0;
       let offsetId = 0;
       let offsetPeer: Api.TypeInputPeer = new Api.InputPeerEmpty();
@@ -321,15 +455,26 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
           break;
         }
 
+        const pageDialogCount = Array.isArray(result.dialogs) ? result.dialogs.length : 0;
+        if (archived) {
+          scannedArchivedDialogs += pageDialogCount;
+        } else {
+          scannedActiveDialogs += pageDialogCount;
+        }
+
         const allEntities = [...(result.chats ?? []), ...(result.users ?? [])];
         for (const entity of allEntities) {
           const matched = matchEntityForPeerTarget(entity, rawPeer);
           if (matched) {
-            return matched;
+            return {
+              peer: matched,
+              scannedActiveDialogs,
+              scannedArchivedDialogs,
+            };
           }
         }
 
-        if (!(result instanceof Api.messages.DialogsSlice) || result.dialogs.length === 0) {
+        if (!(result instanceof Api.messages.DialogsSlice) || pageDialogCount === 0) {
           break;
         }
 
@@ -343,9 +488,14 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
           }
         }
 
-        const msgByKey = new Map<string, Api.Message>();
+        const msgByKey = new Map<string, Api.Message | Api.MessageService>();
         for (const msg of result.messages ?? []) {
-          if (!(msg instanceof Api.Message) || !msg.peerId) continue;
+          if (
+            (!(msg instanceof Api.Message) && !(msg instanceof Api.MessageService)) ||
+            !msg.peerId
+          ) {
+            continue;
+          }
           try {
             const pId = utils.getPeerId(msg.peerId);
             msgByKey.set(`${pId}:${msg.id}`, msg);
@@ -403,7 +553,9 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       const inactive = await client.invoke(new Api.channels.GetInactiveChannels());
       for (const chat of inactive.chats ?? []) {
         const matched = matchEntityForPeerTarget(chat, rawPeer);
-        if (matched) return matched;
+        if (matched) {
+          return { peer: matched, scannedActiveDialogs, scannedArchivedDialogs };
+        }
       }
     } catch {
       // Ignore if unavailable
@@ -413,18 +565,34 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       const admined = await client.invoke(new Api.channels.GetAdminedPublicChannels({}));
       for (const chat of admined.chats ?? []) {
         const matched = matchEntityForPeerTarget(chat, rawPeer);
-        if (matched) return matched;
+        if (matched) {
+          return { peer: matched, scannedActiveDialogs, scannedArchivedDialogs };
+        }
       }
     } catch {
       // Ignore if unavailable
     }
 
-    return null;
+    return {
+      peer: null,
+      scannedActiveDialogs,
+      scannedArchivedDialogs,
+    };
   }
 
-  private async resolveTargetPeer(client: TelegramClient): Promise<EntityLike> {
+  private async resolveTargetPeerWithStats(client: TelegramClient): Promise<{
+    peer: EntityLike;
+    scannedActiveDialogs: number;
+    scannedArchivedDialogs: number;
+    source: 'self' | 'cache' | 'username' | 'dialogs' | 'direct_rpc';
+  }> {
     if (this.cachedInputPeer) {
-      return this.cachedInputPeer;
+      return {
+        peer: this.cachedInputPeer,
+        scannedActiveDialogs: 0,
+        scannedArchivedDialogs: 0,
+        source: 'cache',
+      };
     }
 
     const rawPeer = this.creds.peer.trim() || DEFAULT_TELEGRAM_DB_PEER;
@@ -432,7 +600,12 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
 
     if (parsedTarget === 'me') {
       this.cachedInputPeer = 'me';
-      return 'me';
+      return {
+        peer: 'me',
+        scannedActiveDialogs: 0,
+        scannedArchivedDialogs: 0,
+        source: 'self',
+      };
     }
 
     // Check in-memory / session entity cache first without firing a doomed accessHash=0 RPC
@@ -440,7 +613,12 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       const cached = client.session.getInputEntity(parsedTarget);
       if (cached) {
         this.cachedInputPeer = cached;
-        return cached;
+        return {
+          peer: cached,
+          scannedActiveDialogs: 0,
+          scannedArchivedDialogs: 0,
+          source: 'cache',
+        };
       }
     } catch {
       // Cold-start StringSession has no cached accessHash yet
@@ -450,23 +628,49 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     if (typeof parsedTarget === 'string') {
       const resolved = await client.getInputEntity(parsedTarget);
       this.cachedInputPeer = resolved;
-      return resolved;
+      return {
+        peer: resolved,
+        scannedActiveDialogs: 0,
+        scannedArchivedDialogs: 0,
+        source: 'username',
+      };
     }
 
     // Numeric peer (channel/supergroup/chat): scan raw dialogs directly across active + archived folders
-    const fromDialogs = await this.scanRawDialogsForPeer(client, rawPeer);
-    if (fromDialogs) {
-      this.cachedInputPeer = fromDialogs;
-      return fromDialogs;
+    const scan = await this.scanRawDialogsForPeer(client, rawPeer);
+    if (scan.peer) {
+      this.cachedInputPeer = scan.peer;
+      return {
+        peer: scan.peer,
+        scannedActiveDialogs: scan.scannedActiveDialogs,
+        scannedArchivedDialogs: scan.scannedArchivedDialogs,
+        source: 'dialogs',
+      };
     }
 
     try {
       const fallback = await client.getInputEntity(parsedTarget);
       this.cachedInputPeer = fallback;
-      return fallback;
+      return {
+        peer: fallback,
+        scannedActiveDialogs: scan.scannedActiveDialogs,
+        scannedArchivedDialogs: scan.scannedArchivedDialogs,
+        source: 'direct_rpc',
+      };
     } catch {
-      throw new Error('PEER_NOT_FOUND: Target channel was not found in Telegram dialogs.');
+      const err = new Error(
+        `PEER_NOT_FOUND: Target channel was not found after scanning ${scan.scannedActiveDialogs} active and ${scan.scannedArchivedDialogs} archived dialogs.`,
+      );
+      throw Object.assign(err, {
+        scannedActiveDialogs: scan.scannedActiveDialogs,
+        scannedArchivedDialogs: scan.scannedArchivedDialogs,
+      });
     }
+  }
+
+  private async resolveTargetPeer(client: TelegramClient): Promise<EntityLike> {
+    const resolved = await this.resolveTargetPeerWithStats(client);
+    return resolved.peer;
   }
 
   private clearIdleTimer(): void {
@@ -499,19 +703,7 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     let ownsClient = false;
 
     if (!client) {
-      client = new TelegramClient(
-        new StringSession(this.creds.session),
-        this.creds.apiId,
-        this.creds.apiHash,
-        {
-          connectionRetries: 2,
-          requestRetries: 2,
-          retryDelay: 500,
-          autoReconnect: false,
-          floodSleepThreshold: 10,
-          baseLogger: new Logger(LogLevel.NONE),
-        },
-      );
+      client = this.createFreshClient();
       ownsClient = true;
     }
 
@@ -556,6 +748,192 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
       await client.getMessages(targetPeer, { limit: 1 });
       return true;
     });
+  }
+
+  public async diagnoseConnection(): Promise<TelegramDiagnosisReport> {
+    const checkedAt = Date.now();
+    const targetPeer = this.creds.peer.trim() || DEFAULT_TELEGRAM_DB_PEER;
+    const checks: TelegramDiagnosticCheck[] = [
+      {
+        step: 'config',
+        label: 'Environment credentials',
+        ok: true,
+        durationMs: 0,
+        detail: `API credentials present (target: ${targetPeer}).`,
+      },
+    ];
+
+    const client = this.createFreshClient();
+    let scannedActiveDialogs = 0;
+    let scannedArchivedDialogs = 0;
+
+    try {
+      const tConnect = Date.now();
+      try {
+        await withTimeout(client.connect(), 10_000, 'Telegram connect');
+        checks.push({
+          step: 'connect',
+          label: 'MTProto connection',
+          ok: true,
+          durationMs: Date.now() - tConnect,
+          detail: 'Connected to Telegram MTProto datacenter.',
+        });
+      } catch (err) {
+        const info = classifyTelegramError(err);
+        checks.push({
+          step: 'connect',
+          label: 'MTProto connection',
+          ok: false,
+          durationMs: Date.now() - tConnect,
+          detail: info.message,
+        });
+        return {
+          ok: false,
+          configured: true,
+          checkedAt,
+          targetPeer,
+          errorCode: info.errorCode,
+          rpcCode: info.rpcCode,
+          summary: info.message,
+          recommendation: info.recommendation,
+          checks,
+        };
+      }
+
+      const tAuth = Date.now();
+      try {
+        const authorized = await withTimeout(
+          client.checkAuthorization(),
+          10_000,
+          'Telegram auth check',
+        );
+        if (!authorized) {
+          throw new Error('AUTH_KEY_UNREGISTERED');
+        }
+        checks.push({
+          step: 'auth',
+          label: 'Session authorization',
+          ok: true,
+          durationMs: Date.now() - tAuth,
+          detail: 'Telegram user session is authorized.',
+        });
+      } catch (err) {
+        const info = classifyTelegramError(err);
+        checks.push({
+          step: 'auth',
+          label: 'Session authorization',
+          ok: false,
+          durationMs: Date.now() - tAuth,
+          detail: info.message,
+        });
+        return {
+          ok: false,
+          configured: true,
+          checkedAt,
+          targetPeer,
+          errorCode: info.errorCode,
+          rpcCode: info.rpcCode,
+          summary: info.message,
+          recommendation: info.recommendation,
+          checks,
+        };
+      }
+
+      const tPeer = Date.now();
+      let resolvedPeer: EntityLike;
+      try {
+        const resolved = await withTimeout(
+          this.resolveTargetPeerWithStats(client),
+          12_000,
+          'Target peer lookup',
+        );
+        resolvedPeer = resolved.peer;
+        scannedActiveDialogs = resolved.scannedActiveDialogs;
+        scannedArchivedDialogs = resolved.scannedArchivedDialogs;
+        checks.push({
+          step: 'peer_resolve',
+          label: 'Storage peer lookup',
+          ok: true,
+          durationMs: Date.now() - tPeer,
+          detail: `Resolved target ${targetPeer} via ${resolved.source}.`,
+        });
+      } catch (err) {
+        const extra = err as { scannedActiveDialogs?: number; scannedArchivedDialogs?: number };
+        scannedActiveDialogs = extra.scannedActiveDialogs ?? 0;
+        scannedArchivedDialogs = extra.scannedArchivedDialogs ?? 0;
+        const info = classifyTelegramError(err);
+        checks.push({
+          step: 'peer_resolve',
+          label: 'Storage peer lookup',
+          ok: false,
+          durationMs: Date.now() - tPeer,
+          detail: `Target ${targetPeer} missing after scanning ${scannedActiveDialogs} active and ${scannedArchivedDialogs} archived dialogs.`,
+        });
+        return {
+          ok: false,
+          configured: true,
+          checkedAt,
+          targetPeer,
+          errorCode: info.errorCode,
+          rpcCode: info.rpcCode,
+          summary: info.message,
+          recommendation: info.recommendation,
+          scannedActiveDialogs,
+          scannedArchivedDialogs,
+          checks,
+        };
+      }
+
+      const tRead = Date.now();
+      try {
+        await withTimeout(client.getMessages(resolvedPeer, { limit: 1 }), 10_000, 'History read');
+        checks.push({
+          step: 'read_access',
+          label: 'Channel history access',
+          ok: true,
+          durationMs: Date.now() - tRead,
+          detail: 'Verified read access to storage channel.',
+        });
+      } catch (err) {
+        const info = classifyTelegramError(err);
+        checks.push({
+          step: 'read_access',
+          label: 'Channel history access',
+          ok: false,
+          durationMs: Date.now() - tRead,
+          detail: info.message,
+        });
+        return {
+          ok: false,
+          configured: true,
+          checkedAt,
+          targetPeer,
+          errorCode: info.errorCode,
+          rpcCode: info.rpcCode,
+          summary: info.message,
+          recommendation: info.recommendation,
+          scannedActiveDialogs,
+          scannedArchivedDialogs,
+          checks,
+        };
+      }
+
+      return {
+        ok: true,
+        configured: true,
+        checkedAt,
+        targetPeer,
+        errorCode: null,
+        rpcCode: null,
+        summary: 'Connected and verified with Telegram cloud storage.',
+        recommendation: 'Cloud sync is healthy.',
+        scannedActiveDialogs,
+        scannedArchivedDialogs,
+        checks,
+      };
+    } finally {
+      await client.destroy().catch(() => {});
+    }
   }
 
   public async fetchLatestRecord(): Promise<TelegramStorageListing> {
@@ -709,6 +1087,123 @@ export class TelegramCloudDatabase {
     }
     const ok = await transport.verifyConnection();
     return { configured: true, ok };
+  }
+
+  public async diagnose(): Promise<TelegramDiagnosisReport> {
+    const checkedAt = Date.now();
+    const env = inspectTelegramEnvConfig();
+    if (!env.configured) {
+      return {
+        ok: false,
+        configured: false,
+        checkedAt,
+        targetPeer: env.targetPeer,
+        errorCode: 'NOT_CONFIGURED',
+        rpcCode: null,
+        summary: `Cloud sync is inactive locally (missing ${env.missingVars.join(', ')}).`,
+        recommendation:
+          'Configure TELEGRAM_API_ID, TELEGRAM_API_HASH, and TELEGRAM_SESSION on the server to enable Telegram cloud sync.',
+        missingVars: env.missingVars,
+        checks: [
+          {
+            step: 'config',
+            label: 'Environment credentials',
+            ok: false,
+            durationMs: 0,
+            detail: `Missing: ${env.missingVars.join(', ')}`,
+          },
+        ],
+      };
+    }
+
+    if (!env.valid) {
+      return {
+        ok: false,
+        configured: false,
+        checkedAt,
+        targetPeer: env.targetPeer,
+        errorCode: 'INVALID_CONFIG',
+        rpcCode: null,
+        summary: `Invalid Telegram configuration (${env.invalidVars.join(', ')}).`,
+        recommendation: 'Ensure TELEGRAM_API_ID is a positive integer from my.telegram.org.',
+        missingVars: env.invalidVars,
+        checks: [
+          {
+            step: 'config',
+            label: 'Environment credentials',
+            ok: false,
+            durationMs: 0,
+            detail: `Invalid: ${env.invalidVars.join(', ')}`,
+          },
+        ],
+      };
+    }
+
+    const transport = this.transportFactory();
+    if (!transport) {
+      return {
+        ok: false,
+        configured: false,
+        checkedAt,
+        targetPeer: env.targetPeer,
+        errorCode: 'NOT_CONFIGURED',
+        rpcCode: null,
+        summary: 'Telegram storage transport is not configured.',
+        recommendation: 'Configure TELEGRAM_API_ID, TELEGRAM_API_HASH, and TELEGRAM_SESSION.',
+        checks: [],
+      };
+    }
+
+    if (typeof transport.diagnoseConnection === 'function') {
+      return transport.diagnoseConnection();
+    }
+
+    const tStart = Date.now();
+    try {
+      const ok = await transport.verifyConnection();
+      return {
+        ok,
+        configured: true,
+        checkedAt,
+        targetPeer: env.targetPeer,
+        errorCode: ok ? null : 'UNKNOWN',
+        rpcCode: null,
+        summary: ok
+          ? 'Connected and verified with Telegram cloud storage.'
+          : 'Unable to verify Telegram cloud storage.',
+        recommendation: ok ? 'Cloud sync is healthy.' : 'Retry sync or check Telegram credentials.',
+        checks: [
+          {
+            step: 'connect',
+            label: 'Telegram connection',
+            ok,
+            durationMs: Date.now() - tStart,
+            detail: ok ? 'Verified.' : 'Verification returned false.',
+          },
+        ],
+      };
+    } catch (err) {
+      const info = classifyTelegramError(err);
+      return {
+        ok: false,
+        configured: true,
+        checkedAt,
+        targetPeer: env.targetPeer,
+        errorCode: info.errorCode,
+        rpcCode: info.rpcCode,
+        summary: info.message,
+        recommendation: info.recommendation,
+        checks: [
+          {
+            step: 'connect',
+            label: 'Telegram connection',
+            ok: false,
+            durationMs: Date.now() - tStart,
+            detail: info.message,
+          },
+        ],
+      };
+    }
   }
 
   public async pullSnapshot(): Promise<CloudSyncPullResult> {

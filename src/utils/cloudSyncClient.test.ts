@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CloudSyncController } from './cloudSyncClient.js';
-import { createEmptyCloudSnapshot } from './cloudSyncModel.js';
+import { CloudSyncController, type CloudSyncClientStatus } from './cloudSyncClient.js';
+import { createEmptyCloudSnapshot, type TelegramDiagnosisReport } from './cloudSyncModel.js';
 
 function createMemoryLocalStorage() {
   const store = new Map<string, string>();
@@ -252,6 +252,99 @@ test('CloudSyncController merges and pushes when localStorage has turns newer th
 
     assert.equal(postCount, 1);
     assert.deepEqual(pushedIds, ['m1', 'm2']);
+    controller.dispose();
+  });
+});
+
+test('CloudSyncController emits status transitions, captures deep diagnosis on non-JSON 502 failure, and recovers on retrySync', async () => {
+  await withMockWindow(async () => {
+    let failing = true;
+    const statuses: CloudSyncClientStatus[] = [];
+    let failures = 0;
+    let recoveries = 0;
+
+    const diagnosisReport: TelegramDiagnosisReport = {
+      ok: false,
+      configured: true,
+      checkedAt: Date.now(),
+      targetPeer: '-1004327844302',
+      errorCode: 'PEER_NOT_FOUND',
+      rpcCode: null,
+      summary: 'Configured Telegram storage channel was not found for this account.',
+      recommendation: 'Ensure the Telegram account owns or joined channel -1004327844302.',
+      scannedActiveDialogs: 12,
+      scannedArchivedDialogs: 2,
+      checks: [
+        { step: 'config', label: 'Environment credentials', ok: true, durationMs: 0, detail: 'OK' },
+        { step: 'connect', label: 'MTProto connection', ok: true, durationMs: 42, detail: 'OK' },
+        { step: 'auth', label: 'Session authorization', ok: true, durationMs: 18, detail: 'OK' },
+        {
+          step: 'peer_resolve',
+          label: 'Storage peer lookup',
+          ok: false,
+          durationMs: 120,
+          detail: 'Missing from 12 active and 2 archived dialogs.',
+        },
+      ],
+    };
+
+    const controller = new CloudSyncController({
+      retryDelaysMs: [0],
+      onStatusChange: (status) => statuses.push(status),
+      onVerifiedFailure: () => {
+        failures += 1;
+      },
+      onSyncRecovered: () => {
+        recoveries += 1;
+      },
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes('diagnose=1')) {
+          return new Response(
+            JSON.stringify({ ok: !failing, configured: true, diagnosis: diagnosisReport }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (failing) {
+          if (url.includes('verify=1')) {
+            return new Response(
+              JSON.stringify({
+                error: 'Configured Telegram storage channel was not found for this account.',
+                errorCode: 'PEER_NOT_FOUND',
+                recommendation: 'Join channel -1004327844302.',
+              }),
+              { status: 502, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          // Simulate raw HTML 502 gateway response
+          return new Response('<html><body>Bad Gateway</body></html>', {
+            status: 502,
+            headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, configured: true, snapshot: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    await controller.hydrateFromCloud();
+    assert.equal(failures, 1);
+    const errorStatus = controller.getStatus();
+    assert.equal(errorStatus.status, 'error');
+    assert.equal(errorStatus.errorCode, 'PEER_NOT_FOUND');
+    assert.equal(errorStatus.diagnosis?.checks.length, 4);
+    assert.equal(errorStatus.diagnosis?.scannedActiveDialogs, 12);
+
+    // Recover and retry manually
+    failing = false;
+    await controller.retrySync();
+    assert.equal(recoveries, 1);
+    const recoveredStatus = controller.getStatus();
+    assert.equal(recoveredStatus.status, 'synced');
+    assert.equal(recoveredStatus.lastError, null);
+    assert.ok(statuses.some((s) => s.status === 'syncing'));
     controller.dispose();
   });
 });

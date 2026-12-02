@@ -272,11 +272,12 @@ async function createServer() {
   app.get('/api/cloud-sync', async (req, res) => {
     try {
       const verify = req.query.verify === '1';
-      const result = await getMiruoCloudSyncState({ verify });
+      const diagnose = req.query.diagnose === '1';
+      const result = await getMiruoCloudSyncState({ verify, diagnose });
       res.json(result);
     } catch (err) {
       if (err instanceof ApiHttpError) {
-        res.status(err.status).json({ error: err.message });
+        res.status(err.status).json({ error: err.message, ...(err.details ?? {}) });
       } else {
         const message =
           err instanceof Error ? err.message : 'Unable to read cloud sync state.';
@@ -291,7 +292,7 @@ async function createServer() {
       res.json(result);
     } catch (err) {
       if (err instanceof ApiHttpError) {
-        res.status(err.status).json({ error: err.message });
+        res.status(err.status).json({ error: err.message, ...(err.details ?? {}) });
       } else {
         const message =
           err instanceof Error ? err.message : 'Unable to sync local state to cloud.';

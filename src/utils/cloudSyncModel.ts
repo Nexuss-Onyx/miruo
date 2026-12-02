@@ -529,3 +529,44 @@ export function compactCloudSnapshotForTransport(
   cloned.hash = computeCloudSnapshotHash(cloned);
   return cloned;
 }
+
+export type CloudSyncDiagnosticErrorCode =
+  | 'NOT_CONFIGURED'
+  | 'INVALID_CONFIG'
+  | 'TIMEOUT'
+  | 'AUTH_EXPIRED'
+  | 'FLOOD_WAIT'
+  | 'PEER_NOT_FOUND'
+  | 'ACCESS_DENIED'
+  | 'NETWORK_ERROR'
+  | 'UNKNOWN';
+
+export type TelegramDiagnosticStep =
+  | 'config'
+  | 'connect'
+  | 'auth'
+  | 'peer_resolve'
+  | 'read_access';
+
+export interface TelegramDiagnosticCheck {
+  step: TelegramDiagnosticStep;
+  label: string;
+  ok: boolean;
+  durationMs: number;
+  detail: string;
+}
+
+export interface TelegramDiagnosisReport {
+  ok: boolean;
+  configured: boolean;
+  checkedAt: number;
+  targetPeer: string;
+  errorCode: CloudSyncDiagnosticErrorCode | null;
+  rpcCode?: string | null;
+  summary: string;
+  recommendation: string;
+  missingVars?: string[];
+  scannedActiveDialogs?: number;
+  scannedArchivedDialogs?: number;
+  checks: TelegramDiagnosticCheck[];
+}

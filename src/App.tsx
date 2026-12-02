@@ -55,7 +55,12 @@ import {
   type SyncClientMemoryTurn,
   type ThemePolarity,
 } from './utils/thread';
-import { CloudSyncController } from './utils/cloudSyncClient';
+import { CloudSyncStatusControl } from './components/CloudSyncStatusControl';
+import {
+  CloudSyncController,
+  readCloudSyncMeta,
+  type CloudSyncClientStatus,
+} from './utils/cloudSyncClient';
 
 export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadThread());
@@ -84,6 +89,18 @@ export default function App() {
     loadRecentConnectors(),
   );
   const [cloudSyncWarning, setCloudSyncWarning] = useState<string | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncClientStatus>(() => ({
+    status: 'syncing',
+    configured: null,
+    lastSyncedAt: readCloudSyncMeta().lastSyncedAt || 0,
+    lastError: null,
+    errorCode: null,
+    rpcCode: null,
+    recommendation: null,
+    diagnosis: null,
+    isDiagnosing: false,
+  }));
+  const [isCloudDiagnosisOpen, setIsCloudDiagnosisOpen] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -283,6 +300,7 @@ export default function App() {
   });
 
   const handleEnterLive = useCallback(() => {
+    setIsCloudDiagnosisOpen(false);
     setIsSearchOpen(false);
     setSearchQuery('');
     setIsHomeView(true);
@@ -332,6 +350,9 @@ export default function App() {
       },
       onSyncRecovered: () => {
         setCloudSyncWarning(null);
+      },
+      onStatusChange: (nextStatus) => {
+        setCloudSyncStatus(nextStatus);
       },
     });
     cloudSyncRef.current = controller;
@@ -923,7 +944,16 @@ export default function App() {
 
   const greeting = useMemo(() => getTimeAwareGreeting(), []);
 
+  const handleRetryCloudSync = useCallback(() => {
+    void cloudSyncRef.current?.retrySync();
+  }, []);
+
+  const handleRunCloudDiagnosis = useCallback(() => {
+    void cloudSyncRef.current?.runDiagnosis();
+  }, []);
+
   const handleReturnHome = useCallback(() => {
+    setIsCloudDiagnosisOpen(false);
     setIsSearchOpen(false);
     setSearchQuery('');
     setIsLiveMode(false);
@@ -1020,24 +1050,36 @@ export default function App() {
           isLiveMode ? 'h-11 sm:h-14' : 'h-14'
         }`}
       >
-        <button
-          type="button"
-          onClick={handleReturnHome}
-          aria-label="MIRUO — Return to home"
-          aria-hidden={isLiveMode}
-          tabIndex={isLiveMode ? -1 : 0}
-          title="Home"
-          className={`flex shrink-0 cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-full py-1 pr-2 text-left transition-[opacity,transform] duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
-            isLiveMode
-              ? 'pointer-events-none -translate-y-2 opacity-0'
-              : 'translate-y-0 opacity-100 hover:opacity-80'
-          }`}
-        >
-          <MiruoMark size={32} state={mascotState} />
-          <span className="font-display text-[15px] font-semibold tracking-[0.14em] text-zinc-950 dark:text-white">
-            MIRUO
-          </span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleReturnHome}
+            aria-label="MIRUO — Return to home"
+            aria-hidden={isLiveMode}
+            tabIndex={isLiveMode ? -1 : 0}
+            title="Home"
+            className={`flex shrink-0 cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-full py-1 pr-2 text-left transition-[opacity,transform] duration-400 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
+              isLiveMode
+                ? 'pointer-events-none -translate-y-2 opacity-0'
+                : 'translate-y-0 opacity-100 hover:opacity-80'
+            }`}
+          >
+            <MiruoMark size={32} state={mascotState} />
+            <span className="font-display text-[15px] font-semibold tracking-[0.14em] text-zinc-950 dark:text-white">
+              MIRUO
+            </span>
+          </button>
+
+          <CloudSyncStatusControl
+            status={cloudSyncStatus}
+            hidden={isLiveMode}
+            isOpen={isCloudDiagnosisOpen}
+            onToggleOpen={() => setIsCloudDiagnosisOpen((prev) => !prev)}
+            onClose={() => setIsCloudDiagnosisOpen(false)}
+            onRetrySync={handleRetryCloudSync}
+            onRunDiagnosis={handleRunCloudDiagnosis}
+          />
+        </div>
 
         <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
           {!isLiveMode && (
@@ -1524,14 +1566,26 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="chrome-frame fixed right-4 bottom-4 z-50 flex max-w-xs items-center gap-2.5 rounded-full px-3.5 py-2 text-xs text-zinc-700 shadow-sm dark:text-zinc-300"
+          className="chrome-frame fixed right-4 bottom-4 z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2.5 rounded-full px-3.5 py-2 text-xs text-zinc-700 shadow-sm sm:max-w-lg dark:text-zinc-300"
         >
           <span>{cloudSyncWarning}</span>
           <button
             type="button"
+            onClick={() => {
+              setIsCloudDiagnosisOpen(true);
+              if (!cloudSyncStatus.diagnosis && !cloudSyncStatus.isDiagnosing) {
+                handleRunCloudDiagnosis();
+              }
+            }}
+            className="shrink-0 cursor-pointer rounded-full border border-zinc-950/15 px-2.5 py-0.5 text-[11px] font-medium text-zinc-900 transition-colors hover:bg-zinc-950/10 dark:border-white/15 dark:text-zinc-100 dark:hover:bg-white/10"
+          >
+            Diagnose
+          </button>
+          <button
+            type="button"
             onClick={() => setCloudSyncWarning(null)}
             aria-label="Dismiss sync notice"
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-950/10 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
+            className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-950/10 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
           >
             <X className="h-3 w-3" />
           </button>
