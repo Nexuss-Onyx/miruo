@@ -5,6 +5,7 @@ import type { CloudSyncClientStatus } from '../utils/cloudSyncClient';
 interface CloudSyncStatusControlProps {
   status: CloudSyncClientStatus;
   hidden?: boolean;
+  hasBottomDock?: boolean;
   isOpen: boolean;
   isBusy?: boolean;
   onToggleOpen: () => void;
@@ -30,6 +31,7 @@ function formatSyncTimestamp(ts: number): string {
 export function CloudSyncStatusControl({
   status,
   hidden = false,
+  hasBottomDock = false,
   isOpen,
   isBusy = false,
   onToggleOpen,
@@ -96,7 +98,12 @@ export function CloudSyncStatusControl({
   const activeRecommendation = status.recommendation ?? diagnosis?.recommendation ?? null;
 
   return (
-    <div ref={containerRef} className="relative flex items-center">
+    <div
+      ref={containerRef}
+      className={`fixed left-3.5 z-40 flex items-center sm:left-5 ${
+        hasBottomDock ? 'bottom-[78px] min-[820px]:bottom-5' : 'bottom-3.5 sm:bottom-5'
+      } ${hidden ? 'pointer-events-none' : ''}`}
+    >
       <button
         type="button"
         onClick={onToggleOpen}
@@ -107,24 +114,24 @@ export function CloudSyncStatusControl({
         aria-hidden={hidden}
         tabIndex={hidden ? -1 : 0}
         title={buttonLabel}
-        className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border transition-[opacity,transform,background-color,border-color,color] duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
-          hidden ? 'pointer-events-none -translate-y-2 opacity-0' : 'translate-y-0 opacity-100'
+        className={`relative inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border transition-[opacity,transform,background-color,border-color,color] duration-200 after:absolute after:-inset-2 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
+          hidden ? 'pointer-events-none translate-y-2 opacity-0' : 'translate-y-0'
         } ${
           isError
-            ? 'border-red-500/35 bg-red-500/12 text-red-600 hover:bg-red-500/20 dark:border-red-400/35 dark:bg-red-500/15 dark:text-red-400 dark:hover:bg-red-500/25'
+            ? 'border-red-500/35 bg-red-500/12 text-red-600 opacity-95 hover:bg-red-500/20 hover:opacity-100 dark:border-red-400/35 dark:bg-red-500/15 dark:text-red-400 dark:hover:bg-red-500/25'
             : isSyncing
-              ? 'border-zinc-950/12 bg-zinc-950/[0.04] text-zinc-600 hover:bg-zinc-950/[0.08] dark:border-white/12 dark:bg-white/[0.05] dark:text-zinc-300 dark:hover:bg-white/[0.1]'
+              ? 'border-zinc-950/10 bg-zinc-950/[0.03] text-zinc-500 opacity-75 hover:bg-zinc-950/[0.08] hover:text-zinc-800 hover:opacity-100 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-400 dark:hover:bg-white/[0.1] dark:hover:text-zinc-200'
               : isUnconfigured
-                ? 'border-zinc-950/10 bg-transparent text-zinc-400 hover:bg-zinc-950/[0.06] hover:text-zinc-700 dark:border-white/10 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
-                : 'border-zinc-950/12 bg-zinc-950/[0.04] text-zinc-800 hover:bg-zinc-950/[0.09] dark:border-white/14 dark:bg-white/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.1]'
+                ? 'border-zinc-950/8 bg-transparent text-zinc-400 opacity-45 hover:bg-zinc-950/[0.06] hover:text-zinc-700 hover:opacity-95 dark:border-white/10 dark:text-zinc-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-300'
+                : 'border-zinc-950/10 bg-zinc-950/[0.025] text-zinc-600 opacity-60 hover:bg-zinc-950/[0.08] hover:text-zinc-900 hover:opacity-100 dark:border-white/10 dark:bg-white/[0.03] dark:text-zinc-400 dark:hover:bg-white/[0.1] dark:hover:text-zinc-200'
         }`}
       >
         {isSyncing ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2.1} />
+          <Loader2 className="h-2.5 w-2.5 animate-spin" strokeWidth={2.2} />
         ) : isError ? (
-          <X className="h-3.5 w-3.5" strokeWidth={2.5} />
+          <X className="h-2.5 w-2.5" strokeWidth={2.5} />
         ) : (
-          <Check className="h-3.5 w-3.5" strokeWidth={2.35} />
+          <Check className="h-2.5 w-2.5" strokeWidth={2.4} />
         )}
       </button>
 
@@ -133,7 +140,7 @@ export function CloudSyncStatusControl({
           role="dialog"
           aria-label="Cloud sync diagnostics"
           data-testid="cloud-sync-diagnosis-panel"
-          className="chrome-frame fixed top-14 left-3 z-50 max-h-[calc(100dvh-5rem)] w-[min(392px,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl p-4 text-zinc-900 shadow-xl sm:left-7 dark:text-zinc-100"
+          className="chrome-frame absolute bottom-[calc(100%+10px)] left-0 z-50 max-h-[calc(100dvh-6rem)] w-[min(372px,calc(100vw-1.75rem))] overflow-y-auto rounded-2xl p-3.5 text-zinc-900 shadow-xl dark:text-zinc-100"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2">

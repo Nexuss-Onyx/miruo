@@ -1050,7 +1050,7 @@ export default function App() {
           isLiveMode ? 'h-11 sm:h-14' : 'h-14'
         }`}
       >
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center">
           <button
             type="button"
             onClick={handleReturnHome}
@@ -1069,16 +1069,6 @@ export default function App() {
               MIRUO
             </span>
           </button>
-
-          <CloudSyncStatusControl
-            status={cloudSyncStatus}
-            hidden={isLiveMode}
-            isOpen={isCloudDiagnosisOpen}
-            onToggleOpen={() => setIsCloudDiagnosisOpen((prev) => !prev)}
-            onClose={() => setIsCloudDiagnosisOpen(false)}
-            onRetrySync={handleRetryCloudSync}
-            onRunDiagnosis={handleRunCloudDiagnosis}
-          />
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
@@ -1551,6 +1541,19 @@ export default function App() {
         </>
       )}
         </>
+      )}
+
+      {!isListenPageOpen && (
+        <CloudSyncStatusControl
+          status={cloudSyncStatus}
+          hidden={isLiveMode}
+          hasBottomDock={!showEmptyState}
+          isOpen={isCloudDiagnosisOpen}
+          onToggleOpen={() => setIsCloudDiagnosisOpen((prev) => !prev)}
+          onClose={() => setIsCloudDiagnosisOpen(false)}
+          onRetrySync={handleRetryCloudSync}
+          onRunDiagnosis={handleRunCloudDiagnosis}
+        />
       )}
 
       <ConnectorsModal
