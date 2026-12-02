@@ -55,6 +55,7 @@ import {
   type SyncClientMemoryTurn,
   type ThemePolarity,
 } from './utils/thread';
+import { CloudSyncController } from './utils/cloudSyncClient';
 
 export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadThread());
@@ -75,13 +76,14 @@ export default function App() {
   const [isListenPageOpen, setIsListenPageOpen] = useState(false);
   const [listenPageTarget, setListenPageTarget] = useState<ListenPageTarget | null>(null);
   const [activeToolStatus, setActiveToolStatus] = useState<string | null>(null);
-  const [miruoUserId] = useState<string>(() => getOrCreateMiruoUserId());
+  const [miruoUserId, setMiruoUserId] = useState<string>(() => getOrCreateMiruoUserId());
   const [enabledConnectors, setEnabledConnectors] = useState<string[]>(() =>
     loadEnabledConnectors(),
   );
   const [recentConnectors, setRecentConnectors] = useState<string[]>(() =>
     loadRecentConnectors(),
   );
+  const [cloudSyncWarning, setCloudSyncWarning] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -98,6 +100,9 @@ export default function App() {
   const enabledConnectorsAtModalOpenRef = useRef<string | null>(null);
   const authCompletedWhileOpenRef = useRef<boolean>(false);
   const pendingLiveTurnsRef = useRef<SyncClientMemoryTurn[]>([]);
+  const cloudSyncRef = useRef<CloudSyncController | null>(null);
+  const skipNextStreamCloudMarkRef = useRef(true);
+  const skipNextConnectorsCloudMarkRef = useRef(true);
 
   const handleAttachStoppedListenSession = useCallback((stoppedSession: ListenSession) => {
     setMessages((prev) => {
@@ -157,6 +162,11 @@ export default function App() {
         userId: miruoUserId,
         keepalive: options?.keepalive,
         turns: turnsToSync,
+      }).then((res) => {
+        if (res) {
+          cloudSyncRef.current?.markSectionDirty('memory');
+          cloudSyncRef.current?.markSectionDirty('pue');
+        }
       });
     },
     [miruoUserId],
@@ -242,8 +252,10 @@ export default function App() {
       pueProfileDeleted?: boolean,
     ) => {
       applyIncomingMemorySnapshot(snapshot);
+      cloudSyncRef.current?.markSectionDirty('memory');
       if (pueSnapshot) {
         applyIncomingPueSnapshot(pueSnapshot, { replace: Boolean(pueProfileDeleted) });
+        cloudSyncRef.current?.markSectionDirty('pue');
       }
     },
     [],
@@ -294,13 +306,55 @@ export default function App() {
   }, [endLiveSession, flushPendingLiveSync]);
 
   useEffect(() => {
+    const controller = new CloudSyncController({
+      onHydrate: (update) => {
+        if (update.messages !== undefined) {
+          skipNextStreamCloudMarkRef.current = true;
+          messagesRef.current = update.messages;
+          setMessages(update.messages);
+        }
+        if (update.themeOverride !== undefined) {
+          setTheme(update.themeOverride ?? getSystemTheme());
+        }
+        if (update.enabledConnectors !== undefined) {
+          skipNextConnectorsCloudMarkRef.current = true;
+          setEnabledConnectors(update.enabledConnectors);
+        }
+        if (update.recentConnectors !== undefined) {
+          setRecentConnectors(update.recentConnectors);
+        }
+        if (update.userId !== undefined) {
+          setMiruoUserId(update.userId);
+        }
+      },
+      onVerifiedFailure: (message) => {
+        setCloudSyncWarning(message);
+      },
+      onSyncRecovered: () => {
+        setCloudSyncWarning(null);
+      },
+    });
+    cloudSyncRef.current = controller;
+    void controller.hydrateFromCloud();
+
+    return () => {
+      controller.dispose();
+      if (cloudSyncRef.current === controller) {
+        cloudSyncRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const handleVisibilityOrHide = () => {
       if (document.visibilityState === 'hidden') {
         flushPendingLiveSync({ beacon: true });
+        void cloudSyncRef.current?.pushNow({ keepalive: true });
       }
     };
     const handlePageHide = () => {
       flushPendingLiveSync({ beacon: true });
+      void cloudSyncRef.current?.pushNow({ keepalive: true });
     };
     document.addEventListener('visibilitychange', handleVisibilityOrHide);
     window.addEventListener('pagehide', handlePageHide);
@@ -340,7 +394,14 @@ export default function App() {
 
   useEffect(() => {
     saveThread(messages);
-  }, [messages]);
+    if (skipNextStreamCloudMarkRef.current) {
+      skipNextStreamCloudMarkRef.current = false;
+      return;
+    }
+    if (!isStreaming) {
+      cloudSyncRef.current?.markSectionDirty('stream');
+    }
+  }, [isStreaming, messages]);
 
   useEffect(() => {
     applyTheme(theme);
@@ -356,6 +417,11 @@ export default function App() {
 
   useEffect(() => {
     saveEnabledConnectors(enabledConnectors);
+    if (skipNextConnectorsCloudMarkRef.current) {
+      skipNextConnectorsCloudMarkRef.current = false;
+      return;
+    }
+    cloudSyncRef.current?.markSectionDirty('connectors');
   }, [enabledConnectors]);
 
   const handleOpenConnectors = useCallback(() => {
@@ -401,6 +467,7 @@ export default function App() {
     });
     if (enable) {
       setRecentConnectors(recordRecentConnectors([clean]));
+      cloudSyncRef.current?.markSectionDirty('connectors');
     }
   }, []);
 
@@ -764,6 +831,7 @@ export default function App() {
           ];
 
           commitClientExperienceTurns(turnsToCommit, 'chat');
+          cloudSyncRef.current?.markSectionDirty('memory');
           void syncClientMemoryInBackground({
             sessionId: payload.sessionId,
             userId: miruoUserId,
@@ -775,6 +843,11 @@ export default function App() {
               channel: 'chat',
               ...('attachment' in t && t.attachment ? { attachmentMeta: t.attachment } : {}),
             })),
+          }).then((res) => {
+            if (res) {
+              cloudSyncRef.current?.markSectionDirty('memory');
+              cloudSyncRef.current?.markSectionDirty('pue');
+            }
           });
         }
       } catch (err) {
@@ -843,6 +916,7 @@ export default function App() {
       const next: ThemePolarity = prev === 'dark' ? 'light' : 'dark';
       const systemTheme = getSystemTheme();
       saveTheme(next === systemTheme ? null : next);
+      cloudSyncRef.current?.markSectionDirty('preferences');
       return next;
     });
   }, []);
@@ -1445,6 +1519,24 @@ export default function App() {
         onToggleConnector={handleToggleConnector}
         onClose={handleCloseConnectors}
       />
+
+      {cloudSyncWarning && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="chrome-frame fixed right-4 bottom-4 z-50 flex max-w-xs items-center gap-2.5 rounded-full px-3.5 py-2 text-xs text-zinc-700 shadow-sm dark:text-zinc-300"
+        >
+          <span>{cloudSyncWarning}</span>
+          <button
+            type="button"
+            onClick={() => setCloudSyncWarning(null)}
+            aria-label="Dismiss sync notice"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-950/10 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

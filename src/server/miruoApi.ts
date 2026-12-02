@@ -38,6 +38,15 @@ import {
   resolveCallbackOrigin,
   type AgentToolSession,
 } from './composioServer.js';
+import {
+  globalTelegramDb,
+  isTelegramDbConfigured,
+  sanitizeTelegramError,
+} from './telegramDb.js';
+import {
+  sanitizeCloudSnapshot,
+  type MiruoCloudSnapshot,
+} from '../utils/cloudSyncModel.js';
 
 export interface IncomingAttachment {
   mimeType: string;
@@ -1664,6 +1673,7 @@ export function getMiruoHealthPayload(options: { liveWs: boolean }): {
   liveWs: boolean;
   liveTools: boolean;
   composioConfigured: boolean;
+  telegramConfigured: boolean;
 } {
   const rawSha = process.env.VERCEL_GIT_COMMIT_SHA?.trim() || '';
   const commit = rawSha ? rawSha.slice(0, 7) : null;
@@ -1674,7 +1684,100 @@ export function getMiruoHealthPayload(options: { liveWs: boolean }): {
     liveWs: options.liveWs,
     liveTools: true,
     composioConfigured: isComposioConfigured(),
+    telegramConfigured: isTelegramDbConfigured(),
   };
+}
+
+export interface CloudSyncRequestBody {
+  snapshot?: unknown;
+}
+
+export async function getMiruoCloudSyncState(options?: { verify?: boolean }): Promise<{
+  ok: true;
+  configured: boolean;
+  snapshot: MiruoCloudSnapshot | null;
+  rev: number;
+  hash: string;
+}> {
+  if (!isTelegramDbConfigured()) {
+    return {
+      ok: true,
+      configured: false,
+      snapshot: null,
+      rev: 0,
+      hash: '',
+    };
+  }
+  try {
+    if (options?.verify) {
+      const check = await globalTelegramDb.verify();
+      if (!check.ok) {
+        throw new ApiHttpError(502, 'Telegram session is not authorized.');
+      }
+      return {
+        ok: true,
+        configured: true,
+        snapshot: null,
+        rev: 0,
+        hash: '',
+      };
+    }
+    const pulled = await globalTelegramDb.pullSnapshot();
+    return {
+      ok: true,
+      configured: pulled.configured,
+      snapshot: pulled.snapshot,
+      rev: pulled.rev,
+      hash: pulled.hash,
+    };
+  } catch (err) {
+    if (err instanceof ApiHttpError) throw err;
+    throw new ApiHttpError(502, sanitizeTelegramError(err));
+  }
+}
+
+export async function syncMiruoCloudState(body: CloudSyncRequestBody | unknown = {}): Promise<{
+  ok: true;
+  configured: boolean;
+  status: 'synced' | 'unchanged' | 'unconfigured';
+  snapshot: MiruoCloudSnapshot;
+  rev: number;
+  hash: string;
+}> {
+  const rawRecord =
+    body && typeof body === 'object' && 'snapshot' in body
+      ? (body as CloudSyncRequestBody).snapshot
+      : body;
+  const sanitized = sanitizeCloudSnapshot(rawRecord);
+  if (!sanitized) {
+    throw new ApiHttpError(400, 'A valid cloud sync snapshot is required.');
+  }
+
+  if (!isTelegramDbConfigured()) {
+    return {
+      ok: true,
+      configured: false,
+      status: 'unconfigured',
+      snapshot: sanitized,
+      rev: sanitized.updatedAt,
+      hash: sanitized.hash || '',
+    };
+  }
+
+  try {
+    const pushed = await globalTelegramDb.pushSnapshot(sanitized);
+    return {
+      ok: true,
+      configured: pushed.configured,
+      status: pushed.status,
+      snapshot: pushed.snapshot,
+      rev: pushed.rev,
+      hash: pushed.hash,
+    };
+  } catch (err) {
+    if (err instanceof ApiHttpError) throw err;
+    throw new ApiHttpError(502, sanitizeTelegramError(err));
+  }
 }
 
 export async function applyMiruoPueCorrection(body: PueCorrectionRequestBody = {}) {

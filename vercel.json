@@ -18,6 +18,10 @@
       "destination": "/api/memory-sync?mode=pue-correction"
     },
     {
+      "source": "/api/cloud-sync",
+      "destination": "/api/memory-sync?mode=cloud-sync"
+    },
+    {
       "source": "/api/version",
       "destination": "/api/health"
     },

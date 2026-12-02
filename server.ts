@@ -24,13 +24,16 @@ import {
   executeMiruoLiveTools,
   extractFriendlyGeminiError,
   extractSafeAuthUrlsFromToolResult,
+  getMiruoCloudSyncState,
   getMiruoHealthPayload,
   globalLiveRouter,
   loadMiruoPersonaPrompt,
   requireMiruoApiKey,
+  syncMiruoCloudState,
   syncMiruoMemory,
   transcribeMiruoAudio,
   type ChatRequestBody,
+  type CloudSyncRequestBody,
   type LiveTokenRequestBody,
   type LiveToolRequestBody,
   type MemorySyncRequestBody,
@@ -261,6 +264,37 @@ async function createServer() {
       } else {
         const message =
           err instanceof Error ? err.message : 'Unable to apply understanding correction.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
+  app.get('/api/cloud-sync', async (req, res) => {
+    try {
+      const verify = req.query.verify === '1';
+      const result = await getMiruoCloudSyncState({ verify });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Unable to read cloud sync state.';
+        res.status(502).json({ error: message });
+      }
+    }
+  });
+
+  app.post('/api/cloud-sync', async (req, res) => {
+    try {
+      const result = await syncMiruoCloudState((req.body || {}) as CloudSyncRequestBody);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        res.status(err.status).json({ error: err.message });
+      } else {
+        const message =
+          err instanceof Error ? err.message : 'Unable to sync local state to cloud.';
         res.status(502).json({ error: message });
       }
     }

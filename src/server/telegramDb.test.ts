@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildTelegramCaptionMeta,
+  decodeSnapshotBuffer,
+  encodeSnapshotBuffer,
+  parseTelegramCaptionMeta,
+  sanitizeTelegramError,
+  TelegramCloudDatabase,
+  type TelegramStorageListing,
+  type TelegramStorageTransport,
+} from './telegramDb.js';
+import { createEmptyCloudSnapshot } from '../utils/cloudSyncModel.js';
+
+function createMockTransport() {
+  const stored: Array<{
+    messageId: number;
+    payload: Buffer;
+    fileName: string;
+    caption: string;
+  }> = [];
+  let nextId = 100;
+  let uploads = 0;
+  const deletedIds: number[] = [];
+
+  const transport: TelegramStorageTransport = {
+    async verifyConnection() {
+      return true;
+    },
+    async fetchLatestRecord(): Promise<TelegramStorageListing> {
+      const sorted = [...stored].sort((a, b) => b.messageId - a.messageId);
+      if (sorted.length === 0) {
+        return { latest: null, olderMessageIds: [] };
+      }
+      const newest = sorted[0];
+      return {
+        latest: {
+          messageId: newest.messageId,
+          meta: parseTelegramCaptionMeta(newest.caption),
+          payload: newest.payload,
+        },
+        olderMessageIds: sorted.slice(2).map((item) => item.messageId),
+      };
+    },
+    async uploadRecord(params) {
+      uploads += 1;
+      const messageId = nextId++;
+      stored.push({
+        messageId,
+        payload: params.payload,
+        fileName: params.fileName,
+        caption: params.caption,
+      });
+      return { messageId };
+    },
+    async deleteMessages(ids) {
+      deletedIds.push(...ids);
+      for (const id of ids) {
+        const idx = stored.findIndex((item) => item.messageId === id);
+        if (idx >= 0) stored.splice(idx, 1);
+      }
+    },
+  };
+
+  return {
+    transport,
+    stored,
+    deletedIds,
+    getUploads: () => uploads,
+  };
+}
+
+test('caption metadata encodes and parses cleanly', () => {
+  const caption = buildTelegramCaptionMeta(1700000000000, 'abcdef1234567890');
+  const parsed = parseTelegramCaptionMeta(caption);
+  assert.deepEqual(parsed, {
+    v: 1,
+    rev: 1700000000000,
+    hash: 'abcdef1234567890',
+  });
+  assert.equal(parseTelegramCaptionMeta('unrelated message'), null);
+});
+
+test('encodeSnapshotBuffer and decodeSnapshotBuffer handle plain JSON and gzipped large snapshots', () => {
+  const small = createEmptyCloudSnapshot(100);
+  small.sections.stream.messages.push({
+    id: 'm1',
+    role: 'user',
+    content: 'short note',
+    createdAt: 100,
+  });
+  const encodedSmall = encodeSnapshotBuffer(small);
+  assert.equal(encodedSmall.fileName, 'miruo-cloud-db-v1.json');
+  const decodedSmall = decodeSnapshotBuffer(encodedSmall.payload);
+  assert.equal(decodedSmall?.sections.stream.messages[0].content, 'short note');
+
+  const large = createEmptyCloudSnapshot(200);
+  for (let i = 0; i < 450; i++) {
+    large.sections.stream.messages.push({
+      id: `m_${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Turn ${i}: ` + 'miruo persistent memory test '.repeat(4),
+      createdAt: 1000 + i,
+    });
+  }
+  const encodedLarge = encodeSnapshotBuffer(large);
+  assert.equal(encodedLarge.fileName, 'miruo-cloud-db-v1.json.gz');
+  const decodedLarge = decodeSnapshotBuffer(encodedLarge.payload);
+  assert.equal(decodedLarge?.sections.stream.messages.length, 450);
+});
+
+test('TelegramCloudDatabase handles unconfigured state silently', async () => {
+  const db = new TelegramCloudDatabase(() => null);
+  const pulled = await db.pullSnapshot();
+  assert.equal(pulled.configured, false);
+  assert.equal(pulled.snapshot, null);
+
+  const pushed = await db.pushSnapshot(createEmptyCloudSnapshot(10));
+  assert.equal(pushed.configured, false);
+  assert.equal(pushed.status, 'unconfigured');
+});
+
+test('TelegramCloudDatabase pushes, deduplicates identical snapshots, merges remote updates, and prunes old revisions', async () => {
+  const mock = createMockTransport();
+  const db = new TelegramCloudDatabase(() => mock.transport);
+
+  const snap1 = createEmptyCloudSnapshot(100);
+  snap1.sections.stream.updatedAt = 100;
+  snap1.sections.stream.messages.push({
+    id: 'm1',
+    role: 'user',
+    content: 'first message',
+    createdAt: 100,
+  });
+
+  const push1 = await db.pushSnapshot(snap1);
+  assert.equal(push1.configured, true);
+  assert.equal(push1.status, 'synced');
+  assert.equal(mock.getUploads(), 1);
+
+  // Pushing identical content should be skipped cleanly
+  const pushDup = await db.pushSnapshot(snap1);
+  assert.equal(pushDup.status, 'unchanged');
+  assert.equal(mock.getUploads(), 1);
+
+  // Simulate another device pushing m2 only — server should merge m1 + m2
+  const device2Snap = createEmptyCloudSnapshot(200);
+  device2Snap.sections.stream.updatedAt = 200;
+  device2Snap.sections.stream.messages.push({
+    id: 'm2',
+    role: 'assistant',
+    content: 'second device message',
+    createdAt: 200,
+  });
+
+  const push2 = await db.pushSnapshot(device2Snap);
+  assert.equal(push2.status, 'synced');
+  assert.deepEqual(
+    push2.snapshot.sections.stream.messages.map((m) => m.id),
+    ['m1', 'm2'],
+  );
+
+  // Push two more distinct revisions so pruning deletes older revisions beyond latest 2
+  const snap3 = createEmptyCloudSnapshot(300);
+  snap3.sections.stream.messages.push({
+    id: 'm3',
+    role: 'user',
+    content: 'third message',
+    createdAt: 300,
+  });
+  await db.pushSnapshot(snap3);
+
+  const snap4 = createEmptyCloudSnapshot(400);
+  snap4.sections.stream.messages.push({
+    id: 'm4',
+    role: 'user',
+    content: 'fourth message',
+    createdAt: 400,
+  });
+  await db.pushSnapshot(snap4);
+
+  assert.ok(mock.deletedIds.length >= 1);
+
+  const pulled = await db.pullSnapshot();
+  assert.equal(pulled.configured, true);
+  assert.deepEqual(
+    pulled.snapshot?.sections.stream.messages.map((m) => m.id),
+    ['m1', 'm2', 'm3', 'm4'],
+  );
+});
+
+test('sanitizeTelegramError never leaks credentials and translates known Telegram errors', () => {
+  const prevSession = process.env.TELEGRAM_SESSION;
+  const prevHash = process.env.TELEGRAM_API_HASH;
+  const prevId = process.env.TELEGRAM_API_ID;
+  process.env.TELEGRAM_API_ID = '123456';
+  process.env.TELEGRAM_API_HASH = 'secret_api_hash_value';
+  process.env.TELEGRAM_SESSION = 'secret_session_string_value';
+
+  try {
+    const leaked = sanitizeTelegramError(
+      new Error('Failed with secret_session_string_value and secret_api_hash_value'),
+    );
+    assert.equal(leaked.includes('secret_session_string_value'), false);
+    assert.equal(leaked.includes('secret_api_hash_value'), false);
+
+    assert.equal(
+      sanitizeTelegramError(new Error('AUTH_KEY_UNREGISTERED')),
+      'Telegram session is invalid or expired.',
+    );
+    assert.equal(
+      sanitizeTelegramError(new Error('FLOOD_WAIT_30')),
+      'Telegram rate limit reached; sync will retry automatically.',
+    );
+  } finally {
+    if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
+    else process.env.TELEGRAM_SESSION = prevSession;
+    if (prevHash === undefined) delete process.env.TELEGRAM_API_HASH;
+    else process.env.TELEGRAM_API_HASH = prevHash;
+    if (prevId === undefined) delete process.env.TELEGRAM_API_ID;
+    else process.env.TELEGRAM_API_ID = prevId;
+  }
+});
