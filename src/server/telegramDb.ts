@@ -296,16 +296,18 @@ export function classifyTelegramError(err: unknown): TelegramErrorClassification
     };
   }
   if (
-    /CHANNEL_PRIVATE|CHANNEL_INVALID|CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_DOCS_FORBIDDEN|USER_BANNED_IN_CHANNEL|CHAT_RESTRICTED/i.test(
+    /CHANNEL_PRIVATE|CHANNEL_INVALID|CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_DOCS_FORBIDDEN|USER_BANNED_IN_CHANNEL|CHAT_RESTRICTED|USER_NOT_PARTICIPANT/i.test(
       combined,
     )
   ) {
     return {
       errorCode: 'ACCESS_DENIED',
       rpcCode,
-      message: 'Telegram account lacks access to post in the storage channel.',
+      message: /USER_NOT_PARTICIPANT/i.test(combined)
+        ? 'Telegram account is not a member/admin of the storage channel.'
+        : 'Telegram account lacks access to post in the storage channel.',
       recommendation:
-        'Grant the TELEGRAM_SESSION account admin permission to post and delete messages in the storage channel.',
+        'Grant the TELEGRAM_SESSION account admin permission to post and delete messages in the storage channel, or set TELEGRAM_DB_PEER=me to store in Saved Messages.',
     };
   }
   if (/timeout/i.test(combined)) {
@@ -462,6 +464,62 @@ export function selectPeerFromResolvedUsername(
   }
 
   return { matchedPeer: null, channelPeer: null };
+}
+
+export function assertChannelParticipantWriteAccess(
+  channel: unknown,
+  participant: unknown,
+): void {
+  if (!participant || typeof participant !== 'object') {
+    throw Object.assign(new Error('CHAT_WRITE_FORBIDDEN'), {
+      errorMessage: 'CHAT_WRITE_FORBIDDEN',
+    });
+  }
+
+  if (participant instanceof Api.ChannelParticipantCreator) {
+    return;
+  }
+
+  const isBroadcast = Boolean(
+    channel && typeof channel === 'object' && 'broadcast' in channel && (channel as { broadcast?: boolean }).broadcast,
+  );
+
+  if (participant instanceof Api.ChannelParticipantAdmin) {
+    if (isBroadcast && !participant.adminRights?.postMessages) {
+      throw Object.assign(new Error('CHAT_ADMIN_REQUIRED'), {
+        errorMessage: 'CHAT_ADMIN_REQUIRED',
+      });
+    }
+    return;
+  }
+
+  if (participant instanceof Api.ChannelParticipantBanned) {
+    if (participant.bannedRights?.sendMessages || participant.bannedRights?.viewMessages) {
+      throw Object.assign(new Error('USER_BANNED_IN_CHANNEL'), {
+        errorMessage: 'USER_BANNED_IN_CHANNEL',
+      });
+    }
+  }
+
+  if (isBroadcast) {
+    throw Object.assign(new Error('CHAT_WRITE_FORBIDDEN'), {
+      errorMessage: 'CHAT_WRITE_FORBIDDEN',
+    });
+  }
+
+  const defaultBanned =
+    channel &&
+    typeof channel === 'object' &&
+    'defaultBannedRights' in channel &&
+    (channel as { defaultBannedRights?: unknown }).defaultBannedRights &&
+    typeof (channel as { defaultBannedRights?: unknown }).defaultBannedRights === 'object'
+      ? ((channel as { defaultBannedRights: { sendMessages?: boolean } }).defaultBannedRights)
+      : null;
+  if (defaultBanned?.sendMessages) {
+    throw Object.assign(new Error('CHAT_WRITE_FORBIDDEN'), {
+      errorMessage: 'CHAT_WRITE_FORBIDDEN',
+    });
+  }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -897,10 +955,50 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
     }
   }
 
+  private async verifyTargetWriteAccess(
+    client: TelegramClient,
+    targetPeer: EntityLike,
+  ): Promise<void> {
+    if (targetPeer === 'me') return;
+
+    let inputPeer: Api.TypeInputPeer;
+    try {
+      inputPeer = utils.getInputPeer(targetPeer as never);
+    } catch {
+      inputPeer = await client.getInputEntity(targetPeer);
+    }
+
+    if (inputPeer instanceof Api.InputPeerSelf || inputPeer instanceof Api.InputPeerUser) {
+      return;
+    }
+
+    if (inputPeer instanceof Api.InputPeerChannel) {
+      const inputChannel = new Api.InputChannel({
+        channelId: inputPeer.channelId,
+        accessHash: inputPeer.accessHash,
+      });
+      const [channelsRes, participantRes] = await Promise.all([
+        client.invoke(new Api.channels.GetChannels({ id: [inputChannel] })),
+        client.invoke(
+          new Api.channels.GetParticipant({
+            channel: inputChannel,
+            participant: new Api.InputPeerSelf(),
+          }),
+        ),
+      ]);
+      const channelEntity =
+        channelsRes.chats?.[0] ??
+        participantRes.chats?.find((c) => !(c instanceof Api.ChatEmpty)) ??
+        null;
+      assertChannelParticipantWriteAccess(channelEntity, participantRes.participant);
+    }
+  }
+
   public async verifyConnection(): Promise<boolean> {
     return this.withClient(async (client) => {
       const targetPeer = await this.resolveTargetPeer(client);
       await client.getMessages(targetPeer, { limit: 1 });
+      await this.verifyTargetWriteAccess(client, targetPeer);
       return true;
     });
   }
@@ -1056,6 +1154,44 @@ class GramJsTelegramTransport implements TelegramStorageTransport {
           label: 'Channel history access',
           ok: false,
           durationMs: Date.now() - tRead,
+          detail: info.message,
+        });
+        return {
+          ok: false,
+          configured: true,
+          checkedAt,
+          targetPeer,
+          errorCode: info.errorCode,
+          rpcCode: info.rpcCode,
+          summary: info.message,
+          recommendation: info.recommendation,
+          scannedActiveDialogs,
+          scannedArchivedDialogs,
+          checks,
+        };
+      }
+
+      const tWrite = Date.now();
+      try {
+        await withTimeout(
+          this.verifyTargetWriteAccess(client, resolvedPeer),
+          10_000,
+          'Write access check',
+        );
+        checks.push({
+          step: 'write_access',
+          label: 'Channel write access',
+          ok: true,
+          durationMs: Date.now() - tWrite,
+          detail: 'Verified permission to post snapshots in storage channel.',
+        });
+      } catch (err) {
+        const info = classifyTelegramError(err);
+        checks.push({
+          step: 'write_access',
+          label: 'Channel write access',
+          ok: false,
+          durationMs: Date.now() - tWrite,
           detail: info.message,
         });
         return {

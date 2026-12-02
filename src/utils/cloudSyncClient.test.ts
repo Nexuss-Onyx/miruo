@@ -348,3 +348,104 @@ test('CloudSyncController emits status transitions, captures deep diagnosis on n
     controller.dispose();
   });
 });
+
+test('CloudSyncController initializes empty channel with baseline push and surfaces POST write errors without masking via verify=1', async () => {
+  await withMockWindow(async () => {
+    let postAttempts = 0;
+    let verifyCalls = 0;
+    let failures = 0;
+
+    // 1) When channel has no snapshot yet (remote=null) and local is empty, baseline push runs and sets lastSyncedAt
+    const healthyController = new CloudSyncController({
+      retryDelaysMs: [0],
+      fetchImpl: async (_input, init) => {
+        if (init?.method === 'POST') {
+          postAttempts += 1;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              configured: true,
+              status: 'synced',
+              snapshot: JSON.parse(String(init.body || '{}')).snapshot,
+              hash: 'baseline',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, configured: true, snapshot: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    await healthyController.hydrateFromCloud();
+    assert.equal(postAttempts, 1);
+    assert.equal(healthyController.getStatus().status, 'synced');
+    assert.ok(healthyController.getStatus().lastSyncedAt > 0);
+    healthyController.dispose();
+  });
+
+  await withMockWindow(async () => {
+    let verifyCalls = 0;
+    let failures = 0;
+
+    // 2) When POST fails with ACCESS_DENIED, read-only verify=1 must NOT clear the error into "synced"
+    const writeFailingController = new CloudSyncController({
+      retryDelaysMs: [0],
+      onVerifiedFailure: () => {
+        failures += 1;
+      },
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.includes('verify=1')) {
+          verifyCalls += 1;
+          return new Response(JSON.stringify({ ok: true, configured: true }), { status: 200 });
+        }
+        if (url.includes('diagnose=1')) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              configured: true,
+              diagnosis: {
+                ok: false,
+                configured: true,
+                checkedAt: Date.now(),
+                targetPeer: '-1004327844302',
+                errorCode: 'ACCESS_DENIED',
+                rpcCode: 'CHAT_WRITE_FORBIDDEN',
+                summary: 'Telegram account lacks access to post in the storage channel.',
+                recommendation: 'Grant admin post permission.',
+                checks: [],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              error: 'Telegram account lacks access to post in the storage channel.',
+              errorCode: 'ACCESS_DENIED',
+              rpcCode: 'CHAT_WRITE_FORBIDDEN',
+              recommendation: 'Grant admin post permission.',
+            }),
+            { status: 502, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, configured: true, snapshot: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    await writeFailingController.hydrateFromCloud();
+    assert.equal(verifyCalls, 0);
+    assert.equal(failures, 1);
+    assert.equal(writeFailingController.getStatus().status, 'error');
+    assert.equal(writeFailingController.getStatus().errorCode, 'ACCESS_DENIED');
+    assert.equal(writeFailingController.getStatus().lastSyncedAt, 0);
+    writeFailingController.dispose();
+  });
+});

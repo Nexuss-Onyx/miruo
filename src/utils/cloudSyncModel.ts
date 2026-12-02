@@ -546,7 +546,8 @@ export type TelegramDiagnosticStep =
   | 'connect'
   | 'auth'
   | 'peer_resolve'
-  | 'read_access';
+  | 'read_access'
+  | 'write_access';
 
 export interface TelegramDiagnosticCheck {
   step: TelegramDiagnosticStep;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assertChannelParticipantWriteAccess,
   buildTelegramCaptionMeta,
   classifyTelegramError,
   decodeSnapshotBuffer,
@@ -534,4 +535,88 @@ test('TelegramCloudDatabase.diagnose reports unconfigured, invalid config, trans
     if (prevSession === undefined) delete process.env.TELEGRAM_SESSION;
     else process.env.TELEGRAM_SESSION = prevSession;
   }
+});
+
+test('assertChannelParticipantWriteAccess validates creator, admin postMessages, broadcast subscribers, and banned users', () => {
+  const broadcastChannel = new Api.Channel({
+    id: returnBigInt('4327844302'),
+    title: 'Paradox Storage',
+    photo: new Api.ChatPhotoEmpty(),
+    date: 1700000000,
+    broadcast: true,
+    accessHash: returnBigInt('12345'),
+  });
+
+  // Creator is allowed
+  assert.doesNotThrow(() =>
+    assertChannelParticipantWriteAccess(
+      broadcastChannel,
+      new Api.ChannelParticipantCreator({
+        userId: returnBigInt('1'),
+        adminRights: new Api.ChatAdminRights({ postMessages: true }),
+      }),
+    ),
+  );
+
+  // Admin with postMessages is allowed
+  assert.doesNotThrow(() =>
+    assertChannelParticipantWriteAccess(
+      broadcastChannel,
+      new Api.ChannelParticipantAdmin({
+        userId: returnBigInt('2'),
+        promotedBy: returnBigInt('1'),
+        date: 1700000000,
+        adminRights: new Api.ChatAdminRights({ postMessages: true }),
+      }),
+    ),
+  );
+
+  // Admin without postMessages in broadcast channel is denied
+  assert.throws(
+    () =>
+      assertChannelParticipantWriteAccess(
+        broadcastChannel,
+        new Api.ChannelParticipantAdmin({
+          userId: returnBigInt('3'),
+          promotedBy: returnBigInt('1'),
+          date: 1700000000,
+          adminRights: new Api.ChatAdminRights({ postMessages: false }),
+        }),
+      ),
+    /CHAT_ADMIN_REQUIRED/,
+  );
+
+  // Regular subscriber in broadcast channel is denied
+  assert.throws(
+    () =>
+      assertChannelParticipantWriteAccess(
+        broadcastChannel,
+        new Api.ChannelParticipant({
+          userId: returnBigInt('4'),
+          date: 1700000000,
+        }),
+      ),
+    /CHAT_WRITE_FORBIDDEN/,
+  );
+
+  // Banned participant is denied
+  assert.throws(
+    () =>
+      assertChannelParticipantWriteAccess(
+        broadcastChannel,
+        new Api.ChannelParticipantBanned({
+          peer: new Api.PeerUser({ userId: returnBigInt('5') }),
+          kickedBy: returnBigInt('1'),
+          date: 1700000000,
+          bannedRights: new Api.ChatBannedRights({ untilDate: 0, sendMessages: true }),
+        }),
+      ),
+    /USER_BANNED_IN_CHANNEL/,
+  );
+
+  const notMember = classifyTelegramError(
+    Object.assign(new Error('USER_NOT_PARTICIPANT'), { errorMessage: 'USER_NOT_PARTICIPANT' }),
+  );
+  assert.equal(notMember.errorCode, 'ACCESS_DENIED');
+  assert.equal(notMember.rpcCode, 'USER_NOT_PARTICIPANT');
 });

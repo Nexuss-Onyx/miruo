@@ -568,7 +568,7 @@ export class CloudSyncController {
     }, this.debounceMs);
   }
 
-  public async hydrateFromCloud(): Promise<void> {
+  public async hydrateFromCloud(options?: { forceInitialPush?: boolean }): Promise<void> {
     if (this.disposed) return;
     const run = async () => {
       this.uiStatus = 'syncing';
@@ -580,7 +580,7 @@ export class CloudSyncController {
           headers: { Accept: 'application/json' },
         });
         return body;
-      });
+      }, 'pull');
 
       if (!pullResult) {
         return;
@@ -601,9 +601,9 @@ export class CloudSyncController {
       const remote = sanitizeCloudSnapshot(pullResult.snapshot);
 
       if (!remote) {
-        if (hasMeaningfulCloudState(local)) {
+        if (hasMeaningfulCloudState(local) || options?.forceInitialPush || this.lastSyncedAt === 0) {
           this.isDirty = true;
-          await this.executePushInternal();
+          await this.executePushInternal({ force: true });
           return;
         }
         this.uiStatus = 'synced';
@@ -649,7 +649,7 @@ export class CloudSyncController {
     await this.inFlight;
   }
 
-  public async pushNow(options?: { keepalive?: boolean }): Promise<void> {
+  public async pushNow(options?: { keepalive?: boolean; force?: boolean }): Promise<void> {
     if (this.disposed || this.isConfigured === false) return;
 
     if (this.debounceTimer) {
@@ -662,7 +662,7 @@ export class CloudSyncController {
     const compactHash = compact.hash || computeCloudSnapshotHash(compact);
     const meta = readCloudSyncMeta();
 
-    if (!this.isDirty && meta.lastSyncedHash && meta.lastSyncedHash === compactHash) {
+    if (!options?.force && !this.isDirty && meta.lastSyncedHash && meta.lastSyncedHash === compactHash) {
       return;
     }
 
@@ -688,12 +688,12 @@ export class CloudSyncController {
       return;
     }
 
-    const run = () => this.executePushInternal();
+    const run = () => this.executePushInternal({ force: options?.force });
     this.inFlight = (this.inFlight ?? Promise.resolve()).then(run, run);
     await this.inFlight;
   }
 
-  private async executePushInternal(): Promise<void> {
+  private async executePushInternal(options?: { force?: boolean }): Promise<void> {
     if (this.disposed || this.isConfigured === false) return;
 
     if (this.debounceTimer) {
@@ -707,6 +707,7 @@ export class CloudSyncController {
     const currentMeta = readCloudSyncMeta();
 
     if (
+      !options?.force &&
       !this.isDirty &&
       currentMeta.lastSyncedHash &&
       currentMeta.lastSyncedHash === latestHash
@@ -728,7 +729,7 @@ export class CloudSyncController {
         body: JSON.stringify({ snapshot: latestCompact }),
       });
       return body;
-    });
+    }, 'push');
 
     if (!pushResult) {
       return;
@@ -887,9 +888,9 @@ export class CloudSyncController {
   public async retrySync(): Promise<void> {
     if (this.disposed) return;
     this.isConfigured = null;
-    await this.hydrateFromCloud();
-    if (!this.disposed && this.isDirty && this.isConfigured === true) {
-      await this.pushNow();
+    await this.hydrateFromCloud({ forceInitialPush: true });
+    if (!this.disposed && (this.isDirty || this.lastSyncedAt === 0) && this.isConfigured === true) {
+      await this.pushNow({ force: true });
     }
   }
 
@@ -913,7 +914,10 @@ export class CloudSyncController {
     }
   }
 
-  private async runWithRetries<T>(fn: () => Promise<T>): Promise<T | null> {
+  private async runWithRetries<T>(
+    fn: () => Promise<T>,
+    operation: 'pull' | 'push' = 'pull',
+  ): Promise<T | null> {
     let lastErr: unknown = null;
     const totalAttempts = 1 + this.retryDelaysMs.length;
 
@@ -929,11 +933,14 @@ export class CloudSyncController {
       }
     }
 
-    await this.verifyAndReportFailureIfNeeded(lastErr);
+    await this.verifyAndReportFailureIfNeeded(lastErr, operation);
     return null;
   }
 
-  private async verifyAndReportFailureIfNeeded(lastErr: unknown): Promise<void> {
+  private async verifyAndReportFailureIfNeeded(
+    lastErr: unknown,
+    operation: 'pull' | 'push' = 'pull',
+  ): Promise<void> {
     if (this.disposed || this.isConfigured === false) {
       return;
     }
@@ -943,28 +950,36 @@ export class CloudSyncController {
       return;
     }
 
+    const hasExplicitNonTransientError =
+      lastErr instanceof CloudSyncHttpError &&
+      Boolean(lastErr.errorCode) &&
+      lastErr.errorCode !== 'NETWORK_ERROR' &&
+      lastErr.errorCode !== 'TIMEOUT';
+
     let verifyErr: unknown = lastErr;
-    try {
-      const { body: verifyBody } = await this.fetchJsonSafe<PullApiResponse>(
-        '/api/cloud-sync?verify=1',
-        {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-        },
-      );
-      if (verifyBody.configured === false) {
-        this.isConfigured = false;
-        this.clearFailureState();
-        this.uiStatus = 'unconfigured';
+    if (operation === 'pull' && !hasExplicitNonTransientError) {
+      try {
+        const { body: verifyBody } = await this.fetchJsonSafe<PullApiResponse>(
+          '/api/cloud-sync?verify=1',
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          },
+        );
+        if (verifyBody.configured === false) {
+          this.isConfigured = false;
+          this.clearFailureState();
+          this.uiStatus = 'unconfigured';
+          this.emitStatus();
+          return;
+        }
+        // Verification succeeded — transient blip, do not alarm user
+        this.uiStatus = 'synced';
         this.emitStatus();
         return;
+      } catch (err) {
+        verifyErr = err;
       }
-      // Verification succeeded — transient blip, do not alarm user
-      this.uiStatus = 'synced';
-      this.emitStatus();
-      return;
-    } catch (err) {
-      verifyErr = err;
     }
 
     const info = extractClientErrorMeta(verifyErr);
